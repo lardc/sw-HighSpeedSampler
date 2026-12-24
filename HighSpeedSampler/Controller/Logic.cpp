@@ -23,7 +23,7 @@ static int16_t MEMBUF_ScopeI[SAMPLING_SAMPLES], MEMBUF_ScopeV[SAMPLING_SAMPLES];
 static float MEMBUF_fScopeI[SAMPLING_SAMPLES], MEMBUF_fScopeV[SAMPLING_SAMPLES];
 static float MEMBUF_fScopeIFiltered[SAMPLING_SAMPLES], MEMBUF_fScopeVFiltered[SAMPLING_SAMPLES];
 static uint32_t MEMBUF_Scope_Counter, SCOPE_ReadFullCounter;
-static float ShuntResCache;
+static float ShuntResCache, VoltageKCache;
 
 // Functions
 //
@@ -88,11 +88,11 @@ PICO_STATUS LOGIC_PicoScopeActivate()
 	CurrentSetV = 0.001f * CurrentSet * ShuntResCache;
 	
 	// Voltage parameters
-	float Vk = (float)DataTable[REG_VOLTAGE_K_N] / DataTable[REG_VOLTAGE_K_D];
+	VoltageKCache = SCOPE_CURRENT_ONLY ? 1.0f : (float)DataTable[REG_VOLTAGE_K_N] / DataTable[REG_VOLTAGE_K_D];
 	float Vmax = fabsf(SAMPLING_QRR_VR) * 2;
 	if (DataTable[REG_MEASURE_MODE] == MODE_QRR_TQ && DataTable[REG_VOLTAGE_AMPL] > Vmax)
 		Vmax = DataTable[REG_VOLTAGE_AMPL];
-	VoltageSet = Vmax / Vk;
+	VoltageSet = Vmax / VoltageKCache;
 	if ((status = SAMPLER_ConfigureChannels(v_range  = SAMPLER_SelectRange(VoltageSet),
 											iv_range = SAMPLER_SelectRange(CurrentSetV))) == PICO_OK)
 	{
@@ -185,12 +185,11 @@ PICO_STATUS LOGIC_HandleSamplerData(uint16_t* CalcProblem, uint32_t* Index0, flo
 				if (!SCOPE_CURRENT_ONLY)
 				{
 					// Convert to voltage
-					float Vk = (float)DataTable[REG_VOLTAGE_K_N] / DataTable[REG_VOLTAGE_K_D];
 					float VRangeCoeff = SAMPLER_GetVRangeCoeff();
 
 					for (uint32_t i = 0; i < MEMBUF_Scope_Counter; ++i)
 					{
-						float ScopeU = (float)MEMBUF_ScopeV[i] / INT16_MAX * VRangeCoeff * Vk;
+						float ScopeU = (float)MEMBUF_ScopeV[i] / INT16_MAX * VRangeCoeff * VoltageKCache;
 						MEMBUF_fScopeV[i] = ScopeU * ScopeU * P2_U + ScopeU * P1_U + P0_U;
 					}
 
