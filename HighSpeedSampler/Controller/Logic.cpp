@@ -26,49 +26,6 @@ static uint32_t MEMBUF_Scope_Counter, SCOPE_ReadFullCounter;
 static float ShuntResCache, VoltageKCache;
 static SamplerRange CurrentRange, VoltageRange;
 
-// CRC-32/ISO-HDLC over the exact serial bytes (case and slash included).
-static uint32_t LOGIC_SerialCRC32(const char* serial)
-{
-	uint32_t crc = UINT32_MAX;
-	while (*serial)
-	{
-		crc ^= (uint8_t)*serial++;
-		for (int bit = 0; bit < 8; ++bit)
-			crc = (crc >> 1) ^ ((crc & 1) ? 0xEDB88320u : 0u);
-	}
-	return ~crc;
-}
-
-struct CalibrationBinding
-{
-	uint32_t actual;
-	uint32_t previous;
-
-	void Check(const char* role, uint16_t low, uint16_t high, bool initial)
-	{
-		const uint32_t saved = DataTable[low] | ((uint32_t)DataTable[high] << 16);
-		if (!initial && saved == previous)
-			return;
-		previous = saved;
-
-		char message[256];
-		sprintf_s(message, sizeof(message),
-			"%s scope calibration %s: saved CRC32 %08X, actual %08X (reg %u=%u, reg %u=%u)",
-			role, !saved ? "not set" : saved == actual ? "matched" : "mismatch",
-			saved, actual, (unsigned)low, actual & 0xFFFFu, (unsigned)high, actual >> 16);
-		InfoPrint(saved && saved == actual ? IP_Info : IP_Warn, message);
-	}
-};
-
-static CalibrationBinding CurrentBinding, VoltageBinding;
-
-static void LOGIC_CheckCalibrationBindings(bool initial)
-{
-	CurrentBinding.Check("Current", REG_I_SERIAL_CRC_L, REG_I_SERIAL_CRC_H, initial);
-	if (!SCOPE_CURRENT_ONLY)
-		VoltageBinding.Check("Voltage", REG_U_SERIAL_CRC_L, REG_U_SERIAL_CRC_H, initial);
-}
-
 struct Calibration
 {
 	float p2, p1, p0;
@@ -117,10 +74,6 @@ PICO_STATUS LOGIC_PicoScopeInit(const char *ScopeSerialVoltage, const char *Scop
 	if (status == PICO_OK)
 	{
 		InfoPrint(IP_Info, "Scopes are opened");
-		CurrentBinding.actual = LOGIC_SerialCRC32(ScopeSerialCurrent);
-		if (!SCOPE_CURRENT_ONLY)
-			VoltageBinding.actual = LOGIC_SerialCRC32(ScopeSerialVoltage);
-		LOGIC_CheckCalibrationBindings(true);
 		status = SAMPLER_Init();
 		if (status != PICO_OK)
 			SAMPLER_Close();
@@ -161,8 +114,6 @@ PICO_STATUS LOGIC_PicoScopeActivate()
 	PICO_STATUS status;
 	float CurrentSet, CurrentSetV, VoltageSet;
 	char message[256];
-
-	LOGIC_CheckCalibrationBindings(false);
 
 	// Current parameters
 	ShuntResCache = (float)DataTable[REG_SHUNT_RES_N] / DataTable[REG_SHUNT_RES_D];

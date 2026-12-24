@@ -87,12 +87,6 @@
 #define REG_FLATTOP_DUT_US			50	// Duration of FlatTop for DUT open check (in us)
 #define REG_FLATTOP_DUT_HYST		51	// FlatTop trigger threshold (x1000 of SetVd)
 //
-// CRC-32/ISO-HDLC of the serial as passed to OpenUnit, excluding NUL.
-#define REG_I_SERIAL_CRC_L			52	// Current scope, low word
-#define REG_I_SERIAL_CRC_H			53	// Current scope, high word
-#define REG_U_SERIAL_CRC_L			54	// Voltage scope, low word
-#define REG_U_SERIAL_CRC_H			55	// Voltage scope, high word
-//
 #define REG_SP__1					127
 //
 // ----------------------------------------
