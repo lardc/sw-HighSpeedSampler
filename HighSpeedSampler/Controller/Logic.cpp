@@ -24,6 +24,7 @@ static float MEMBUF_fScopeI[SAMPLING_SAMPLES], MEMBUF_fScopeV[SAMPLING_SAMPLES];
 static float MEMBUF_fScopeIFiltered[SAMPLING_SAMPLES], MEMBUF_fScopeVFiltered[SAMPLING_SAMPLES];
 static uint32_t MEMBUF_Scope_Counter, SCOPE_ReadFullCounter;
 static float ShuntResCache, VoltageKCache;
+static SamplerRange CurrentRange, VoltageRange;
 
 // CRC-32/ISO-HDLC over the exact serial bytes (case and slash included).
 static uint32_t LOGIC_SerialCRC32(const char* serial)
@@ -68,32 +69,26 @@ static void LOGIC_CheckCalibrationBindings(bool initial)
 		VoltageBinding.Check("Voltage", REG_U_SERIAL_CRC_L, REG_U_SERIAL_CRC_H, initial);
 }
 
-// Keep SCCI register addresses independent of the driver's range numbering.
-static uint16_t LOGIC_CurrentCalibration(PS2000A_RANGE range)
+struct Calibration
 {
-	switch (range)
-	{
-		case PS2000A_100MV: return REG_I_3_P2;
-		case PS2000A_200MV: return REG_I_4_P2;
-		case PS2000A_500MV: return REG_I_5_P2;
-		case PS2000A_1V:    return REG_I_6_P2;
-		case PS2000A_2V:    return REG_I_7_P2;
-		case PS2000A_5V:    return REG_I_8_P2;
-		default:            return 0;
-	}
-}
+	float p2, p1, p0;
 
-static uint16_t LOGIC_VoltageCalibration(PS2000A_RANGE range)
-{
-	switch (range)
+	float Apply(float value) const
 	{
-		case PS2000A_500MV: return REG_U_5_P2;
-		case PS2000A_1V:    return REG_U_6_P2;
-		case PS2000A_2V:    return REG_U_7_P2;
-		case PS2000A_5V:    return REG_U_8_P2;
-		case PS2000A_10V:   return REG_U_9_P2;
-		default:            return 0;
+		return value * value * p2 + value * p1 + p0;
 	}
+};
+
+static Calibration LOGIC_ReadCalibration(uint16_t offset)
+{
+	if (!offset)
+		return { 0.0f, 1.0f, 0.0f };
+
+	return {
+		(int16_t)DataTable[offset] / 1e6f,
+		DataTable[offset + 1] / 1e3f,
+		(float)(int16_t)DataTable[offset + 2]
+	};
 }
 
 // Functions
@@ -164,7 +159,6 @@ int16_t LOGIC_PicoScopeList()
 PICO_STATUS LOGIC_PicoScopeActivate()
 {
 	PICO_STATUS status;
-	PS2000A_RANGE iv_range, v_range;
 	float CurrentSet, CurrentSetV, VoltageSet;
 	char message[256];
 
@@ -181,16 +175,16 @@ PICO_STATUS LOGIC_PicoScopeActivate()
 	if (DataTable[REG_MEASURE_MODE] == MODE_QRR_TQ && DataTable[REG_VOLTAGE_AMPL] > Vmax)
 		Vmax = DataTable[REG_VOLTAGE_AMPL];
 	VoltageSet = Vmax / VoltageKCache;
-	if ((status = SAMPLER_ConfigureChannels(v_range  = SAMPLER_SelectRange(VoltageSet),
-											iv_range = SAMPLER_SelectRange(CurrentSetV))) == PICO_OK)
-	{
+	CurrentRange = SAMPLER_SelectRange(CurrentSetV);
+	VoltageRange = SAMPLER_SelectRange(VoltageSet);
+	status = SAMPLER_ConfigureChannels(VoltageRange.id, CurrentRange.id);
+	if (status == PICO_OK)
 		status = SAMPLER_ActivateSampling();
-	}
 
 	// Diagnostic output
-	sprintf_s(message, 256, "Shunt, mOhm: %.3f; Range: %d; Max I voltage, V: %.3f", ShuntResCache, iv_range, CurrentSetV);
+	sprintf_s(message, 256, "Shunt, mOhm: %.3f; Range: %d; Max I voltage, V: %.3f", ShuntResCache, CurrentRange.id, CurrentSetV);
 	InfoPrint(IP_Info, message);
-	sprintf_s(message, 256, "Voltage range: %d; Max voltage, V: %.3f; Max div voltage, V: %.3f", v_range, Vmax, VoltageSet);
+	sprintf_s(message, 256, "Voltage range: %d; Max voltage, V: %.3f; Max div voltage, V: %.3f", VoltageRange.id, Vmax, VoltageSet);
 	InfoPrint(IP_Info, message);
 
 	return status;
@@ -210,267 +204,231 @@ PICO_STATUS LOGIC_HandleSamplerData(uint16_t* CalcProblem, uint32_t* Index0, flo
 	SCOPE_ReadFullCounter = 0;
 	*CalcProblem = PROBLEM_NONE;
 
-	uint32_t NSamples = SAMPLER_GetCaptureSamples();
+	status = SAMPLER_ReadBlock(MEMBUF_ScopeI, MEMBUF_ScopeV, &MEMBUF_Scope_Counter);
+	if (status != PICO_OK)
+		return status;
 
-	// Get scope data
-	if ((status = SAMPLER_ConnectOutputBuffers(MEMBUF_ScopeI, NSamples, MEMBUF_ScopeV, NSamples)) == PICO_OK)
+	sprintf_s(message, sizeof(message), "Number of samples: %u; sampling time: %.3f",
+		MEMBUF_Scope_Counter, MEMBUF_Scope_Counter * SAMPLING_TIME_FRACTION);
+	InfoPrint(IP_Info, message);
+
+	const Calibration current = LOGIC_ReadCalibration(CurrentRange.currentCalibration);
+	sprintf_s(message, sizeof(message), "Shunt, mOhm: %.3f; Range: %d; Range-K: %.2f; P2: %.6f; P1: %.3f; P0: %.1f",
+		ShuntResCache, CurrentRange.id, CurrentRange.Volts(), current.p2, current.p1, current.p0);
+	InfoPrint(IP_Info, message);
+
+	const SamplerAdcLimits& currentLimits = SAMPLER_GetCurrentLimits();
+	const float currentScale = CurrentRange.Volts() / (ShuntResCache * 0.001f);
+	for (uint32_t i = 0; i < MEMBUF_Scope_Counter; ++i)
 	{
-		MEMBUF_Scope_Counter = NSamples;
+		const int16_t raw = MEMBUF_ScopeI[i];
+		float ScopeI = currentLimits.Normalize(raw) * currentScale;
+		if (InvertCurrent)
+		{
+			ScopeI = -ScopeI;
+			// Preserve the polarity of the raw trace exported over SCCI.
+			MEMBUF_ScopeI[i] = raw == INT16_MIN ? INT16_MAX : -raw;
+		}
+		MEMBUF_fScopeI[i] = current.Apply(ScopeI);
+	}
 
-		sprintf_s(message, 256, "Number of samples: %d; sampling time: %.3f", NSamples, NSamples * SAMPLING_TIME_FRACTION);
+	FIR_Apply(MEMBUF_fScopeI, MEMBUF_fScopeIFiltered, MEMBUF_Scope_Counter);
+	SPLINE_Apply(MEMBUF_fScopeIFiltered, MEMBUF_Scope_Counter);
+
+	if (!SCOPE_CURRENT_ONLY)
+	{
+		const Calibration voltage = LOGIC_ReadCalibration(VoltageRange.voltageCalibration);
+		sprintf_s(message, sizeof(message), "Voltage range: %d; Range-K: %.2f; P2: %.6f; P1: %.3f; P0: %.1f",
+			VoltageRange.id, VoltageRange.Volts(), voltage.p2, voltage.p1, voltage.p0);
 		InfoPrint(IP_Info, message);
 
-		status = SAMPLER_GetValues(&MEMBUF_Scope_Counter);
-		PICO_STATUS stopStatus = SAMPLER_Stop();
-		if (status == PICO_OK)
+		const SamplerAdcLimits& voltageLimits = SAMPLER_GetVoltageLimits();
+		const float voltageScale = VoltageRange.Volts() * VoltageKCache;
+		for (uint32_t i = 0; i < MEMBUF_Scope_Counter; ++i)
 		{
-			if ((status = stopStatus) == PICO_OK)
+			float ScopeU = voltageLimits.Normalize(MEMBUF_ScopeV[i]) * voltageScale;
+			MEMBUF_fScopeV[i] = voltage.Apply(ScopeU);
+		}
+
+		FIR_Apply(MEMBUF_fScopeV, MEMBUF_fScopeVFiltered, MEMBUF_Scope_Counter);
+		SPLINE_Apply(MEMBUF_fScopeVFiltered, MEMBUF_Scope_Counter);
+	}
+
+	// Main calculations
+	try
+	{
+		sprintf_s(message, 256, "Results:");
+		InfoPrint(IP_Info, message);
+
+		// Calculate Index0 and Irr parameters
+		uint32_t Index_0 = 0, Index_Irr = 0;
+		if (!CALC_IrrAndZeroCrossingIndex(MEMBUF_fScopeIFiltered, MEMBUF_Scope_Counter, &Index_0, &Index_Irr))
+		{
+			// No zero crossing: only Id and dIdt
+			sprintf_s(message, 256, "No current zero-crossing; Id and dIdt only");
+			InfoPrint(IP_Warn, message);
+
+			*Id = CALC_Id(MEMBUF_fScopeIFiltered, MEMBUF_Scope_Counter);
+			sprintf_s(message, 256, "Idc: %.1f", *Id);
+			InfoPrint(IP_Info, message);
+
+			if (*Id < (0.5f * (float)DataTable[REG_CURRENT_AMPL]))
+				throw PROBLEM_MEASURED_ID_TOO_LOW;
+
+			if (!CALC_dIdt(MEMBUF_fScopeIFiltered, MEMBUF_Scope_Counter, MEMBUF_Scope_Counter,
+				SAMPLING_TIME_FRACTION, &Actual_dIdt))
+				throw PROBLEM_CALC_DIDT;
+
+			if (dIdt) *dIdt = Actual_dIdt;
+			sprintf_s(message, 256, "Actual dIdt : %.2f", Actual_dIdt);
+			InfoPrint(IP_Info, message);
+
+			throw PROBLEM_CALC_IRR;
+		}
+
+		if (Index0) *Index0 = Index_0;
+		if (IndexIrr) *IndexIrr = Index_Irr;
+		float _Irr = fabsf(MEMBUF_fScopeIFiltered[Index_Irr]);
+		if (Irr) *Irr = _Irr;
+
+		sprintf_s(message, 256, "Index 0: %d; Index Irr: %d, Irr: %.1f", Index_0, Index_Irr, _Irr);
+		InfoPrint(IP_Info, message);
+
+		// Calculate Irr pivot points
+		uint32_t Index_025 = 0;
+		if (!CALC_IrrFractionIndex(MEMBUF_fScopeIFiltered, MEMBUF_Scope_Counter, Index_Irr,
+			UseTrr050Method ? 0.5f : 0.25f, &Index_025))
+			throw PROBLEM_CALC_IRR_025;
+
+		sprintf_s(message, 256, "Index Irr_low (0.25): %d", Index_025);
+		InfoPrint(IP_Info, message);
+
+		uint32_t Index_09 = 0;
+		if (!CALC_IrrFractionIndex(MEMBUF_fScopeIFiltered, MEMBUF_Scope_Counter, Index_Irr, 0.9f, &Index_09))
+			throw PROBLEM_CALC_IRR_090;
+
+		sprintf_s(message, 256, "Index Irr_high (0.9): %d", Index_09);
+		InfoPrint(IP_Info, message);
+
+		// Calculate trr and fixing sampling time
+		uint32_t Index_trr = CALC_trrIndex(MEMBUF_fScopeIFiltered[Index_025], MEMBUF_fScopeIFiltered[Index_09],
+			Index_025, Index_09);
+
+		uint32_t trr_ticks = (Index_trr > Index_0) ? Index_trr - Index_0 : 0;
+		if (trr_ticks == 0)
+			throw PROBLEM_CALC_TRR;
+
+		float trr_P2 = (float)(int16_t)DataTable[REG_TRR_P2] / 1e6f;
+		float trr_P1 = (float)DataTable[REG_TRR_P1] / 1e3f;
+		float trr_P0 = (float)(int16_t)DataTable[REG_TRR_P0];
+		sprintf_s(message, 256, "trr fine tune P2: %e, P1: %e, P0: %e", trr_P2, trr_P1, trr_P0);
+		InfoPrint(IP_Info, message);
+
+		float trr_raw = SAMPLING_TIME_FRACTION * trr_ticks;
+		float trr_tuned = trr_raw * trr_raw * trr_P2 + trr_raw * trr_P1 + trr_P0;
+		if (trr_tuned <= 0.0f)
+			throw PROBLEM_CALC_TRR;
+
+		if (trr) *trr = trr_tuned;
+
+		float TunedSamplingTimeFraction = trr_tuned / trr_ticks;
+
+		sprintf_s(message, 256, "Index trr: %d, trr ticks: %d, trr_raw: %.3f, trr_tuned: %.3f, tuned time fraction: %.6f",
+			Index_trr, trr_ticks, trr_raw, trr_tuned, TunedSamplingTimeFraction);
+		InfoPrint(IP_Info, message);
+
+		// Calculate time from zero crossing to 0.9 irr from rising side
+		if (Time09)
+		{
+			*Time09 = TunedSamplingTimeFraction * (Index_09 - Index_0);
+			sprintf_s(message, 256, "Time 0.90: %.3f", *Time09);
+			InfoPrint(IP_Info, message);
+		}
+
+		// Calculate trs, trf
+		float _trs = TunedSamplingTimeFraction * (Index_Irr - Index_0);
+		float _trf = trr_tuned - _trs;
+		sprintf_s(message, 256, "trs: %.3f, trf: %.3f", _trs, _trf);
+		InfoPrint(IP_Info, message);
+		if (trs) *trs = _trs;
+		if (trf) *trf = _trf;
+
+		// Calculate Qrr
+		float _Qrr = CALC_Qrr(MEMBUF_fScopeIFiltered, MEMBUF_Scope_Counter, Index_0, Index_trr, TunedSamplingTimeFraction);
+		if (_Qrr <= 0.0f)
+			throw PROBLEM_CALC_QRR;
+		sprintf_s(message, 256, "Qrr: %.2f", _Qrr);
+		InfoPrint(IP_Info, message);
+		if (Qrr) *Qrr = _Qrr;
+
+		// Calculate actual dIdt (unfixed sampling time is used)
+		if (!CALC_dIdt(MEMBUF_fScopeIFiltered, Index_0, Index_Irr, SAMPLING_TIME_FRACTION, &Actual_dIdt))
+			throw PROBLEM_CALC_DIDT;
+
+		if (dIdt) *dIdt = Actual_dIdt;
+
+		sprintf_s(message, 256, "Actual dIdt: %.2f", Actual_dIdt);
+		InfoPrint(IP_Info, message);
+
+		// Calculate Id
+		*Id = CALC_Id(MEMBUF_fScopeIFiltered, Index_0);
+
+		sprintf_s(message, 256, "Idc: %.1f", *Id);
+		InfoPrint(IP_Info, message);
+
+		if (*Id < (0.5f * (float)DataTable[REG_CURRENT_AMPL]))
+			throw PROBLEM_MEASURED_ID_TOO_LOW;
+
+		// Calculate voltage parameters
+		if (!SCOPE_CURRENT_ONLY)
+		{
+			float _Vr_min = 0.0f;
+			CALC_Vr_min(MEMBUF_fScopeVFiltered, Index_0, Index_trr, &_Vr_min);
+			if (Vr_min) *Vr_min = _Vr_min;
+
+			sprintf_s(message, 256, "Vr_min: %.1f", _Vr_min);
+			InfoPrint(IP_Info, message);
+
+			if(UseVoltage)
 			{
-				// Convert to current
-				float P2_I = 0.0f, P1_I = 1.0f, P0_I = 0.0f;
-				PS2000A_RANGE IRange = SAMPLER_GetSavedIRange();
-				const uint16_t CurrentOffset = LOGIC_CurrentCalibration(IRange);
-				if (CurrentOffset)
-				{
-					P2_I = (float)(int16_t)DataTable[CurrentOffset] / 1e6f;
-					P1_I = (float)DataTable[CurrentOffset + 1] / 1e3f;
-					P0_I = (float)(int16_t)DataTable[CurrentOffset + 2];
-				}
+				uint32_t Index_0V = 0, Index_Vd = 0;
+				bool ZeroCrossingCalcOK = CALC_OSVZeroCrossing(MEMBUF_fScopeVFiltered, MEMBUF_Scope_Counter, &Index_0V, Vd, &Index_Vd);
+				if (Index0V) *Index0V = Index_0V;
 
-				// Diagnostic output
-				sprintf_s(message, 256, "Shunt, mOhm: %.3f; Range: %d; Range-K: %.2f; P2: %.6f; P1: %.3f; P0: %.1f",
-					ShuntResCache, IRange, SAMPLER_GetIRangeCoeff(), P2_I, P1_I, P0_I);
+				sprintf_s(message, 256, "Set Vd: %u, detected Vd: %.1f, Index_0V: %d, Index_Vd: %d",
+					SetVd, *Vd, Index_0V, Index_Vd);
 				InfoPrint(IP_Info, message);
 
-				const SamplerAdcLimits& currentLimits = SAMPLER_GetCurrentLimits();
-				const float currentScale = SAMPLER_GetIRangeCoeff() / (ShuntResCache * 0.001f);
-				for (uint32_t i = 0; i < MEMBUF_Scope_Counter; ++i)
+				// Extra logic for DUT trig check
+				if (ZeroCrossingCalcOK)
 				{
-					const int16_t raw = MEMBUF_ScopeI[i];
-					float ScopeI = currentLimits.Normalize(raw) * currentScale;
-					if (InvertCurrent)
+					bool DUTTrigResult;
+					if (CALC_DUTTrig(MEMBUF_fScopeVFiltered, MEMBUF_Scope_Counter, Index_0V, SetVd,
+						DataTable[REG_FLATTOP_DUT_US], (float)DataTable[REG_FLATTOP_DUT_HYST] / 1000.0f, &DUTTrigResult))
 					{
-						ScopeI = -ScopeI;
-						// Preserve the polarity of the raw trace exported over SCCI.
-						MEMBUF_ScopeI[i] = raw == INT16_MIN ? INT16_MAX : -raw;
-					}
-					MEMBUF_fScopeI[i] = ScopeI * ScopeI * P2_I + ScopeI * P1_I + P0_I;
-				}
-
-				FIR_Apply(MEMBUF_fScopeI, MEMBUF_fScopeIFiltered, MEMBUF_Scope_Counter);
-				SPLINE_Apply(MEMBUF_fScopeIFiltered, MEMBUF_Scope_Counter);
-
-				float P2_U = 0.0f, P1_U = 1.0f, P0_U = 0.0f;
-				PS2000A_RANGE VRange = SAMPLER_GetSavedVRange();
-				const uint16_t VoltageOffset = LOGIC_VoltageCalibration(VRange);
-				if (VoltageOffset)
-				{
-					P2_U = (float)(int16_t)DataTable[VoltageOffset] / 1e6f;
-					P1_U = (float)DataTable[VoltageOffset + 1] / 1e3f;
-					P0_U = (float)(int16_t)DataTable[VoltageOffset + 2];
-				}
-
-				// Diagnostic output
-				sprintf_s(message, 256, "Voltage range: %d; Range-K: %.2f; P2: %.6f; P1: %.3f; P0: %.1f",
-					VRange, SAMPLER_GetVRangeCoeff(), P2_U, P1_U, P0_U);
-				InfoPrint(IP_Info, message);
-
-				if (!SCOPE_CURRENT_ONLY)
-				{
-					// Convert to voltage
-					const SamplerAdcLimits& voltageLimits = SAMPLER_GetVoltageLimits();
-					const float voltageScale = SAMPLER_GetVRangeCoeff() * VoltageKCache;
-
-					for (uint32_t i = 0; i < MEMBUF_Scope_Counter; ++i)
-					{
-						float ScopeU = voltageLimits.Normalize(MEMBUF_ScopeV[i]) * voltageScale;
-						MEMBUF_fScopeV[i] = ScopeU * ScopeU * P2_U + ScopeU * P1_U + P0_U;
-					}
-
-					FIR_Apply(MEMBUF_fScopeV, MEMBUF_fScopeVFiltered, MEMBUF_Scope_Counter);
-					SPLINE_Apply(MEMBUF_fScopeVFiltered, MEMBUF_Scope_Counter);
-				}
-
-				// Main calculations
-				try
-				{
-					sprintf_s(message, 256, "Results:");
-					InfoPrint(IP_Info, message);
-
-					// Calculate Index0 and Irr parameters
-					uint32_t Index_0 = 0, Index_Irr = 0;
-					if (!CALC_IrrAndZeroCrossingIndex(MEMBUF_fScopeIFiltered, MEMBUF_Scope_Counter, &Index_0, &Index_Irr))
-					{
-						// No zero crossing: only Id and dIdt 
-						sprintf_s(message, 256, "No current zero-crossing; Id and dIdt only");
-						InfoPrint(IP_Warn, message);
-
-						*Id = CALC_Id(MEMBUF_fScopeIFiltered, MEMBUF_Scope_Counter);
-						sprintf_s(message, 256, "Idc: %.1f", *Id);
-						InfoPrint(IP_Info, message);
-
-						if (*Id < (0.5f * (float)DataTable[REG_CURRENT_AMPL]))
-							throw PROBLEM_MEASURED_ID_TOO_LOW;
-
-						if (!CALC_dIdt(MEMBUF_fScopeIFiltered, MEMBUF_Scope_Counter, MEMBUF_Scope_Counter,
-							SAMPLING_TIME_FRACTION, &Actual_dIdt))
-							throw PROBLEM_CALC_DIDT;
-
-						if (dIdt) *dIdt = Actual_dIdt;
-						sprintf_s(message, 256, "Actual dIdt : %.2f", Actual_dIdt);
-						InfoPrint(IP_Info, message);
-
-						throw PROBLEM_CALC_IRR;
-					}
-
-					if (Index0) *Index0 = Index_0;
-					if (IndexIrr) *IndexIrr = Index_Irr;
-					float _Irr = fabsf(MEMBUF_fScopeIFiltered[Index_Irr]);
-					if (Irr) *Irr = _Irr;
-
-					sprintf_s(message, 256, "Index 0: %d; Index Irr: %d, Irr: %.1f", Index_0, Index_Irr, _Irr);
-					InfoPrint(IP_Info, message);
-
-					// Calculate Irr pivot points
-					uint32_t Index_025 = 0;
-					if (!CALC_IrrFractionIndex(MEMBUF_fScopeIFiltered, MEMBUF_Scope_Counter, Index_Irr,
-						UseTrr050Method ? 0.5f : 0.25f, &Index_025))
-						throw PROBLEM_CALC_IRR_025;
-
-					sprintf_s(message, 256, "Index Irr_low (0.25): %d", Index_025);
-					InfoPrint(IP_Info, message);
-
-					uint32_t Index_09 = 0;
-					if (!CALC_IrrFractionIndex(MEMBUF_fScopeIFiltered, MEMBUF_Scope_Counter, Index_Irr, 0.9f, &Index_09))
-						throw PROBLEM_CALC_IRR_090;
-
-					sprintf_s(message, 256, "Index Irr_high (0.9): %d", Index_09);
-					InfoPrint(IP_Info, message);
-
-					// Calculate trr and fixing sampling time
-					uint32_t Index_trr = CALC_trrIndex(MEMBUF_fScopeIFiltered[Index_025], MEMBUF_fScopeIFiltered[Index_09],
-						Index_025, Index_09);
-
-					uint32_t trr_ticks = (Index_trr > Index_0) ? Index_trr - Index_0 : 0;
-					if (trr_ticks == 0)
-						throw PROBLEM_CALC_TRR;
-
-					float trr_P2 = (float)(int16_t)DataTable[REG_TRR_P2] / 1e6f;
-					float trr_P1 = (float)DataTable[REG_TRR_P1] / 1e3f;
-					float trr_P0 = (float)(int16_t)DataTable[REG_TRR_P0];
-					sprintf_s(message, 256, "trr fine tune P2: %e, P1: %e, P0: %e", trr_P2, trr_P1, trr_P0);
-					InfoPrint(IP_Info, message);
-
-					float trr_raw = SAMPLING_TIME_FRACTION * trr_ticks;
-					float trr_tuned = trr_raw * trr_raw * trr_P2 + trr_raw * trr_P1 + trr_P0;
-					if (trr_tuned <= 0.0f)
-						throw PROBLEM_CALC_TRR;
-
-					if (trr) *trr = trr_tuned;
-
-					float TunedSamplingTimeFraction = trr_tuned / trr_ticks;
-
-					sprintf_s(message, 256, "Index trr: %d, trr ticks: %d, trr_raw: %.3f, trr_tuned: %.3f, tuned time fraction: %.6f",
-						Index_trr, trr_ticks, trr_raw, trr_tuned, TunedSamplingTimeFraction);
-					InfoPrint(IP_Info, message);
-
-					// Calculate time from zero crossing to 0.9 irr from rising side
-					if (Time09)
-					{
-						*Time09 = TunedSamplingTimeFraction * (Index_09 - Index_0);
-						sprintf_s(message, 256, "Time 0.90: %.3f", *Time09);
+						if (DutTrig) *DutTrig = DUTTrigResult;
+						sprintf_s(message, 256, "Extra logic for DUT trig detection: %s",
+							DUTTrigResult ? "DUT trigged" : "DUT not trigged");
 						InfoPrint(IP_Info, message);
 					}
-
-					// Calculate trs, trf
-					float _trs = TunedSamplingTimeFraction * (Index_Irr - Index_0);
-					float _trf = trr_tuned - _trs;
-					sprintf_s(message, 256, "trs: %.3f, trf: %.3f", _trs, _trf);
-					InfoPrint(IP_Info, message);
-					if (trs) *trs = _trs;
-					if (trf) *trf = _trf;
-				
-					// Calculate Qrr
-					float _Qrr = CALC_Qrr(MEMBUF_fScopeIFiltered, MEMBUF_Scope_Counter, Index_0, Index_trr, TunedSamplingTimeFraction);
-					if (_Qrr <= 0.0f)
-						throw PROBLEM_CALC_QRR;
-					sprintf_s(message, 256, "Qrr: %.2f", _Qrr);
-					InfoPrint(IP_Info, message);
-					if (Qrr) *Qrr = _Qrr;
-
-					// Calculate actual dIdt (unfixed sampling time is used)
-					if (!CALC_dIdt(MEMBUF_fScopeIFiltered, Index_0, Index_Irr, SAMPLING_TIME_FRACTION, &Actual_dIdt))
-						throw PROBLEM_CALC_DIDT;
-
-					if (dIdt) *dIdt = Actual_dIdt;
-
-					sprintf_s(message, 256, "Actual dIdt: %.2f", Actual_dIdt);
-					InfoPrint(IP_Info, message);
-
-					// Calculate Id
-					*Id = CALC_Id(MEMBUF_fScopeIFiltered, Index_0);
-
-					sprintf_s(message, 256, "Idc: %.1f", *Id);
-					InfoPrint(IP_Info, message);
-
-					if (*Id < (0.5f * (float)DataTable[REG_CURRENT_AMPL]))
-						throw PROBLEM_MEASURED_ID_TOO_LOW;
-
-					// Calculate voltage parameters
-					if (!SCOPE_CURRENT_ONLY)
-					{
-						float _Vr_min = 0.0f;
-						CALC_Vr_min(MEMBUF_fScopeVFiltered, Index_0, Index_trr, &_Vr_min);
-						if (Vr_min) *Vr_min = _Vr_min;
-
-						sprintf_s(message, 256, "Vr_min: %.1f", _Vr_min);
-						InfoPrint(IP_Info, message);
-
-						if(UseVoltage)
-						{
-							uint32_t Index_0V = 0, Index_Vd = 0;
-							bool ZeroCrossingCalcOK = CALC_OSVZeroCrossing(MEMBUF_fScopeVFiltered, MEMBUF_Scope_Counter, &Index_0V, Vd, &Index_Vd);
-							if (Index0V) *Index0V = Index_0V;
-
-							sprintf_s(message, 256, "Set Vd: %u, detected Vd: %.1f, Index_0V: %d, Index_Vd: %d",
-								SetVd, *Vd, Index_0V, Index_Vd);
-							InfoPrint(IP_Info, message);
-
-							// Extra logic for DUT trig check
-							if (ZeroCrossingCalcOK)
-							{
-								bool DUTTrigResult;
-								if (CALC_DUTTrig(MEMBUF_fScopeVFiltered, MEMBUF_Scope_Counter, Index_0V, SetVd,
-									DataTable[REG_FLATTOP_DUT_US], (float)DataTable[REG_FLATTOP_DUT_HYST] / 1000.0f, &DUTTrigResult))
-								{
-									if (DutTrig) *DutTrig = DUTTrigResult;
-									sprintf_s(message, 256, "Extra logic for DUT trig detection: %s",
-										DUTTrigResult ? "DUT trigged" : "DUT not trigged");
-									InfoPrint(IP_Info, message);
-								}
-								else
-									throw PROBLEM_CALC_VD_TRIG;
-							}
-							else
-							{
-								sprintf_s(message, 256, "DUT trigged based of zero-voltage calc fail");
-								InfoPrint(IP_Info, message);
-								if (DutTrig) *DutTrig = true;
-							}
-						}
-					}
+					else
+						throw PROBLEM_CALC_VD_TRIG;
 				}
-				catch(int problem)
+				else
 				{
-					*CalcProblem = problem;
-					sprintf_s(message, 256, "Exception. Problem: %d", problem);
-					InfoPrint(IP_Warn, message);
+					sprintf_s(message, 256, "DUT trigged based of zero-voltage calc fail");
+					InfoPrint(IP_Info, message);
+					if (DutTrig) *DutTrig = true;
 				}
 			}
 		}
 	}
-	else
-		SAMPLER_Stop();
+	catch(int problem)
+	{
+		*CalcProblem = problem;
+		sprintf_s(message, 256, "Exception. Problem: %d", problem);
+		InfoPrint(IP_Warn, message);
+	}
 
 	return status;
 }
