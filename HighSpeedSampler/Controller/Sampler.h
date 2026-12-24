@@ -7,6 +7,20 @@
 #include "External\PicoStatus.h"
 #include "External\ps2000aApi.h"
 
+struct SamplerAdcLimits
+{
+	int16_t minimum;
+	int16_t maximum;
+
+	float Normalize(int16_t sample) const
+	{
+		return sample < 0 ? (float)sample / -(int)minimum : (float)sample / maximum;
+	}
+};
+
+const SamplerAdcLimits& SAMPLER_GetCurrentLimits();
+const SamplerAdcLimits& SAMPLER_GetVoltageLimits();
+
 // Functions
 //
 PICO_STATUS SAMPLER_Open(const char* ScopeSerialVoltage, const char* ScopeSerialCurrent, PICO_STATUS* VOpenStatus, PICO_STATUS* IOpenStatus);

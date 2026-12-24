@@ -19,6 +19,7 @@ static float SAMPLER_GetRangeCoeff(PS2000A_RANGE Range);
 // Variables
 //
 static int16_t VHandler, IHandler;
+static SamplerAdcLimits CurrentLimits, VoltageLimits;
 static uint32_t CaptureSamples;
 static bool SamplingVDone = false, SamplingIDone = false;
 static bool SamplingVLogged = false, SamplingILogged = false;
@@ -127,17 +128,31 @@ static bool SAMPLER_LoadTrigger()
 	return false;
 }
 
-static PICO_STATUS SAMPLER_ConfigureTriggerX(int16_t handler)
+const SamplerAdcLimits& SAMPLER_GetCurrentLimits()
 {
-	int16_t limit = 0;
-	PICO_STATUS status = TriggerThresholdMv < 0 ? ps2000aMinimumValue(handler, &limit)
-		: ps2000aMaximumValue(handler, &limit);
+	return CurrentLimits;
+}
+
+const SamplerAdcLimits& SAMPLER_GetVoltageLimits()
+{
+	return VoltageLimits;
+}
+
+static PICO_STATUS SAMPLER_ReadLimits(int16_t handler, SamplerAdcLimits& limits)
+{
+	PICO_STATUS status = ps2000aMinimumValue(handler, &limits.minimum);
 	if (status != PICO_OK)
 		return status;
-	if (!limit || !TriggerRangeMv)
-		return PICO_INVALID_PARAMETER;
+	status = ps2000aMaximumValue(handler, &limits.maximum);
+	if (status != PICO_OK)
+		return status;
+	return limits.minimum < 0 && limits.maximum > 0 ? PICO_OK : PICO_INVALID_PARAMETER;
+}
 
-	int16_t level = (int16_t)lroundf((float)TriggerThresholdMv * abs((int)limit) / TriggerRangeMv);
+static PICO_STATUS SAMPLER_ConfigureTriggerX(int16_t handler, const SamplerAdcLimits& limits)
+{
+	const int limit = TriggerThresholdMv < 0 ? -(int)limits.minimum : limits.maximum;
+	int16_t level = (int16_t)lroundf((float)TriggerThresholdMv * limit / TriggerRangeMv);
 	return ps2000aSetSimpleTrigger(handler, 1, TRIGGER_SOURCE, level, TriggerEdge, 0, 0);
 }
 
@@ -146,8 +161,8 @@ static PICO_STATUS SAMPLER_ConfigureTrigger()
 	if (DIAG_EMULATE_SCOPES)
 		return PICO_OK;
 
-	PICO_STATUS status = SCOPE_CURRENT_ONLY ? PICO_OK : SAMPLER_ConfigureTriggerX(VHandler);
-	return status == PICO_OK ? SAMPLER_ConfigureTriggerX(IHandler) : status;
+	PICO_STATUS status = SCOPE_CURRENT_ONLY ? PICO_OK : SAMPLER_ConfigureTriggerX(VHandler, VoltageLimits);
+	return status == PICO_OK ? SAMPLER_ConfigureTriggerX(IHandler, CurrentLimits) : status;
 }
 //----------------------------------------------
 
@@ -156,7 +171,12 @@ PICO_STATUS SAMPLER_Init()
 	if (DIAG_EMULATE_SCOPES)
 		return PICO_OK;
 
-	PICO_STATUS ret_val = PICO_OK;
+	PICO_STATUS ret_val = SAMPLER_ReadLimits(IHandler, CurrentLimits);
+	if (ret_val != PICO_OK)
+		return ret_val;
+	if (!SCOPE_CURRENT_ONLY && (ret_val = SAMPLER_ReadLimits(VHandler, VoltageLimits)) != PICO_OK)
+		return ret_val;
+
 	if ((ret_val = SAMPLER_ConfigureChannels(SAMPLING_DEFAULT_RANGE, SAMPLING_DEFAULT_RANGE)) == PICO_OK)
 		if ((ret_val = SAMPLER_ConfigureSamplingRate(LOGIC_GetSamplingSamples())) == PICO_OK)
 			return SAMPLER_ConfigureTrigger();
@@ -169,9 +189,7 @@ PS2000A_RANGE SAMPLER_SelectRange(float Voltage)
 {
 	float v = (float)fabsf(Voltage * SAMPLING_SAFE_RANGE_RATIO);
 
-	if (v < 0.01f)
-		return PS2000A_10MV;
-	else if (v < 0.02f)
+	if (v < 0.02f)
 		return PS2000A_20MV;
 	else if (v < 0.05f)
 		return PS2000A_50MV;
@@ -210,8 +228,6 @@ static float SAMPLER_GetRangeCoeff(PS2000A_RANGE Range)
 {
 	switch (Range)
 	{
-		case PS2000A_10MV:
-			return 0.01f;
 		case PS2000A_20MV:
 			return 0.02f;
 		case PS2000A_50MV:
