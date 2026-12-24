@@ -32,8 +32,14 @@ PICO_STATUS SAMPLER_OpenX(const char *SerialNumber, int16_t *Handler, PICO_STATU
 	switch (ret_val)
 	{
 		case PICO_OK:
-		case PICO_POWER_SUPPLY_NOT_CONNECTED:
 		case PICO_EEPROM_CORRUPT:
+			// Device already in a usable power state — ChangePowerSource(NOT_CONNECTED)
+			// would return PICO_POWER_SUPPLY_REQUEST_INVALID (0x11B).
+			*OpenStatus = ret_val;
+			ret_val = PICO_OK;
+			break;
+
+		case PICO_POWER_SUPPLY_NOT_CONNECTED:
 		case PICO_USB3_0_DEVICE_NON_USB3_0_PORT:
 			{
 				*OpenStatus = ret_val;
@@ -55,7 +61,15 @@ PICO_STATUS SAMPLER_Open(const char *ScopeSerialVoltage, const char *ScopeSerial
 	VHandler = IHandler = -1;
 
 	if (SCOPE_CURRENT_ONLY || (ret_val = SAMPLER_OpenX(ScopeSerialVoltage, &VHandler, VOpenStatus)) == PICO_OK)
+	{
 		ret_val = SAMPLER_OpenX(ScopeSerialCurrent, &IHandler, IOpenStatus);
+		if (ret_val != PICO_OK && VHandler >= 0)
+		{
+			PICO_STATUS close_status = DIAG_EMULATE_SCOPES ? PICO_OK : ps5000aCloseUnit(VHandler);
+			if (close_status == PICO_OK)
+				VHandler = -1;
+		}
+	}
 
 	return ret_val;
 }
@@ -257,6 +271,17 @@ PICO_STATUS SAMPLER_ActivateSampling()
 
 	if (SCOPE_CURRENT_ONLY)
 		SamplingVDone = true;
+
+	// SetChannel at test start clears the trigger. Re-arm the external input
+	// PS5000A_EXTERNAL after the final channel setup.
+	ret_val = SAMPLER_ConfigureTrigger();
+	if (ret_val != PICO_OK)
+	{
+		char message[256];
+		sprintf_s(message, 256, "External trigger setup failed: 0x%08x", ret_val);
+		InfoPrint(IP_Err, message);
+		return ret_val;
+	}
 
 	uint32_t samples = LOGIC_GetSamplingSamples();
 	if (SCOPE_CURRENT_ONLY ||
