@@ -36,6 +36,10 @@ typedef struct __TableItemConstraint
 #define VOLTAGE_AMPL_MAX		4500	// in V
 #define VOLTAGE_AMPL_DEF		2000	// in V
 //
+#define TRIGGER_RANGE_DEF		5000	// mV
+#define TRIGGER_LEVEL_DEF		1500	// mV
+#define TRIGGER_EDGE_DEF		0		// Rising
+//
 #define FLATTOP_DUT_US_DEF		100		// in us
 #define FLATTOP_DUT_HYST_DEF	900		// 0.9 * 1000
 //

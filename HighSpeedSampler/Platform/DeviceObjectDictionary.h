@@ -80,6 +80,10 @@
 #define REG_TRR_P1					45	// Trr P1
 #define REG_TRR_P0					46	// Trr P0
 //
+#define REG_TRIGGER_RANGE			47	// Channel B full scale (mV), 0 selects all trigger defaults
+#define REG_TRIGGER_LEVEL			48	// Signed threshold (mV)
+#define REG_TRIGGER_EDGE			49	// 0 rising, 1 falling
+//
 #define REG_FLATTOP_DUT_US			50	// Duration of FlatTop for DUT open check (in us)
 #define REG_FLATTOP_DUT_HYST		51	// FlatTop trigger threshold (x1000 of SetVd)
 //

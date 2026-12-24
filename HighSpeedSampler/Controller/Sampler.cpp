@@ -8,15 +8,25 @@
 //
 #include "Global.h"
 #include "Logic.h"
+#include "Platform/Constraints.h"
+#include "Platform/DeviceObjectDictionary.h"
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
+
+static float SAMPLER_GetRangeCoeff(PS2000A_RANGE Range);
 
 // Variables
 //
 static int16_t VHandler, IHandler;
+static uint32_t CaptureSamples;
 static bool SamplingVDone = false, SamplingIDone = false;
 static bool SamplingVLogged = false, SamplingILogged = false;
 static PS2000A_RANGE SavedVRange = SAMPLING_DEFAULT_RANGE, SavedIRange = SAMPLING_DEFAULT_RANGE;
+
+static PS2000A_RANGE TriggerRange;
+static int TriggerRangeMv, TriggerThresholdMv;
+static PS2000A_THRESHOLD_DIRECTION TriggerEdge;
 
 // Functions
 //
@@ -81,27 +91,63 @@ static PICO_STATUS SAMPLER_CheckTimebase(int16_t handler, int32_t samples)
 	return maxSamples < samples ? PICO_TOO_MANY_SAMPLES : PICO_OK;
 }
 
-PICO_STATUS SAMPLER_ConfigureSamplingRate()
+static PICO_STATUS SAMPLER_ConfigureSamplingRate(int32_t samples)
 {
 	if (DIAG_EMULATE_SCOPES)
 		return PICO_OK;
 
-	int32_t samples = LOGIC_GetSamplingSamples();
 	PICO_STATUS status = SCOPE_CURRENT_ONLY ? PICO_OK : SAMPLER_CheckTimebase(VHandler, samples);
 	return status == PICO_OK ? SAMPLER_CheckTimebase(IHandler, samples) : status;
 }
 //----------------------------------------------
 
-PICO_STATUS SAMPLER_ConfigureTrigger()
+static bool SAMPLER_LoadTrigger()
+{
+	// Legacy tables have zero in the reserved range register.
+	const int configuredRange = DataTable[REG_TRIGGER_RANGE];
+	const int rangeMv = configuredRange ? configuredRange : TRIGGER_RANGE_DEF;
+	const int thresholdMv = configuredRange ? (int16_t)DataTable[REG_TRIGGER_LEVEL] : TRIGGER_LEVEL_DEF;
+	const int edge = configuredRange ? DataTable[REG_TRIGGER_EDGE] : TRIGGER_EDGE_DEF;
+	if (edge > 1 || abs(thresholdMv) >= rangeMv)
+		return false;
+
+	// Use the exact B range, without the measurement channel's safety factor.
+	for (int i = PS2000A_20MV; i <= PS2000A_20V; ++i)
+	{
+		PS2000A_RANGE range = (PS2000A_RANGE)i;
+		if (lroundf(SAMPLER_GetRangeCoeff(range) * 1000.0f) == rangeMv)
+		{
+			TriggerEdge = edge ? PS2000A_FALLING : PS2000A_RISING;
+			TriggerRange = range;
+			TriggerRangeMv = rangeMv;
+			TriggerThresholdMv = thresholdMv;
+			return true;
+		}
+	}
+	return false;
+}
+
+static PICO_STATUS SAMPLER_ConfigureTriggerX(int16_t handler)
+{
+	int16_t limit = 0;
+	PICO_STATUS status = TriggerThresholdMv < 0 ? ps2000aMinimumValue(handler, &limit)
+		: ps2000aMaximumValue(handler, &limit);
+	if (status != PICO_OK)
+		return status;
+	if (!limit || !TriggerRangeMv)
+		return PICO_INVALID_PARAMETER;
+
+	int16_t level = (int16_t)lroundf((float)TriggerThresholdMv * abs((int)limit) / TriggerRangeMv);
+	return ps2000aSetSimpleTrigger(handler, 1, TRIGGER_SOURCE, level, TriggerEdge, 0, 0);
+}
+
+static PICO_STATUS SAMPLER_ConfigureTrigger()
 {
 	if (DIAG_EMULATE_SCOPES)
 		return PICO_OK;
 
-	PICO_STATUS ret_val = PICO_OK;
-	if (SCOPE_CURRENT_ONLY || (ret_val = ps2000aSetSimpleTrigger(VHandler, 1, TRIGGER_SOURCE, TRIGGER_LEVEL, TRIGGER_MODE, 0, 0)) == PICO_OK)
-		ret_val = ps2000aSetSimpleTrigger(IHandler, 1, TRIGGER_SOURCE, TRIGGER_LEVEL, TRIGGER_MODE, 0, 0);
-
-	return ret_val;
+	PICO_STATUS status = SCOPE_CURRENT_ONLY ? PICO_OK : SAMPLER_ConfigureTriggerX(VHandler);
+	return status == PICO_OK ? SAMPLER_ConfigureTriggerX(IHandler) : status;
 }
 //----------------------------------------------
 
@@ -112,7 +158,7 @@ PICO_STATUS SAMPLER_Init()
 
 	PICO_STATUS ret_val = PICO_OK;
 	if ((ret_val = SAMPLER_ConfigureChannels(SAMPLING_DEFAULT_RANGE, SAMPLING_DEFAULT_RANGE)) == PICO_OK)
-		if ((ret_val = SAMPLER_ConfigureSamplingRate()) == PICO_OK)
+		if ((ret_val = SAMPLER_ConfigureSamplingRate(LOGIC_GetSamplingSamples())) == PICO_OK)
 			return SAMPLER_ConfigureTrigger();
 	
 	return ret_val;
@@ -160,7 +206,7 @@ PS2000A_RANGE SAMPLER_GetSavedIRange()
 }
 //----------------------------------------------
 
-float SAMPLER_GetRangeCoeff(PS2000A_RANGE Range)
+static float SAMPLER_GetRangeCoeff(PS2000A_RANGE Range)
 {
 	switch (Range)
 	{
@@ -221,7 +267,7 @@ PICO_STATUS SAMPLER_ConfigureChannelsX(int16_t Handler, PS2000A_RANGE Range)
 
 	PICO_STATUS ret_val = PICO_OK;
 	if ((ret_val = ps2000aSetChannel(Handler, SAMPLING_ACTIVE_CHANNEL, 1, PS2000A_DC, Range, 0)) == PICO_OK)
-		ret_val = ps2000aSetChannel(Handler, SAMPLING_OFF_CHANNEL, 0, PS2000A_DC, PS2000A_20V, 0);
+		ret_val = ps2000aSetChannel(Handler, TRIGGER_SOURCE, 1, PS2000A_DC, TriggerRange, 0);
 
 	return ret_val;
 }
@@ -230,6 +276,12 @@ PICO_STATUS SAMPLER_ConfigureChannelsX(int16_t Handler, PS2000A_RANGE Range)
 PICO_STATUS SAMPLER_ConfigureChannels(PS2000A_RANGE VRange, PS2000A_RANGE IRange)
 {
 	PICO_STATUS ret_val = PICO_OK;
+
+	if (!SAMPLER_LoadTrigger())
+	{
+		InfoPrint(IP_Err, "Invalid trigger settings in registers 47-49");
+		return PICO_INVALID_PARAMETER;
+	}
 
 	SavedVRange = VRange;
 	SavedIRange = IRange;
@@ -252,6 +304,7 @@ void __stdcall SAMPLER_CallBack(int16_t Handler, PICO_STATUS status, void *pPara
 
 PICO_STATUS SAMPLER_ActivateSampling()
 {
+	CaptureSamples = LOGIC_GetSamplingSamples();
 	if (DIAG_EMULATE_SCOPES)
 	{
 		SamplingVDone = SamplingIDone = true;
@@ -266,27 +319,35 @@ PICO_STATUS SAMPLER_ActivateSampling()
 	if (SCOPE_CURRENT_ONLY)
 		SamplingVDone = true;
 
-	// SetChannel at test start clears the trigger. Re-arm the external input
-	// PS2000A_EXTERNAL after the final channel setup.
+	ret_val = SAMPLER_ConfigureSamplingRate(CaptureSamples);
+	if (ret_val != PICO_OK)
+		return ret_val;
+
+	// Re-arm B after the last channel configuration.
 	ret_val = SAMPLER_ConfigureTrigger();
 	if (ret_val != PICO_OK)
 	{
 		char message[256];
-		sprintf_s(message, 256, "External trigger setup failed: 0x%08x", ret_val);
+		sprintf_s(message, 256, "Channel B trigger setup failed: 0x%08x", ret_val);
 		InfoPrint(IP_Err, message);
 		return ret_val;
 	}
 
-	uint32_t samples = LOGIC_GetSamplingSamples();
 	if (SCOPE_CURRENT_ONLY ||
-		(ret_val = ps2000aRunBlock(VHandler, 0, samples, SAMPLING_TIME_BASE, 1, NULL, 0, SAMPLER_CallBack, NULL)) == PICO_OK)
+		(ret_val = ps2000aRunBlock(VHandler, 0, CaptureSamples, SAMPLING_TIME_BASE, 1, NULL, 0, SAMPLER_CallBack, NULL)) == PICO_OK)
 	{
-		ret_val = ps2000aRunBlock(IHandler, 0, samples, SAMPLING_TIME_BASE, 1, NULL, 0, SAMPLER_CallBack, NULL);
+		ret_val = ps2000aRunBlock(IHandler, 0, CaptureSamples, SAMPLING_TIME_BASE, 1, NULL, 0, SAMPLER_CallBack, NULL);
 		if (ret_val != PICO_OK && !SCOPE_CURRENT_ONLY)
 			ps2000aStop(VHandler);
 	}
 
 	return ret_val;
+}
+//----------------------------------------------
+
+uint32_t SAMPLER_GetCaptureSamples()
+{
+	return CaptureSamples;
 }
 //----------------------------------------------
 
@@ -331,11 +392,21 @@ PICO_STATUS SAMPLER_GetValues(unsigned int *noOfSamples)
 		return PICO_OK;
 	}
 
-	PICO_STATUS ret_val = PICO_OK;
-	if (SCOPE_CURRENT_ONLY || (ret_val = ps2000aGetValues(VHandler, 0, noOfSamples, 0, PS2000A_RATIO_MODE_NONE, 0, NULL)) == PICO_OK)
-		ret_val = ps2000aGetValues(IHandler, 0, noOfSamples, 0, PS2000A_RATIO_MODE_NONE, 0, NULL);
+	const uint32_t requested = *noOfSamples;
+	if (!SCOPE_CURRENT_ONLY)
+	{
+		uint32_t voltageSamples = requested;
+		PICO_STATUS status = ps2000aGetValues(VHandler, 0, &voltageSamples, 1, PS2000A_RATIO_MODE_NONE, 0, NULL);
+		if (status != PICO_OK)
+			return status;
+		if (voltageSamples != requested)
+			return PICO_NO_SAMPLES_AVAILABLE;
+	}
 
-	return ret_val;
+	PICO_STATUS status = ps2000aGetValues(IHandler, 0, noOfSamples, 1, PS2000A_RATIO_MODE_NONE, 0, NULL);
+	if (status != PICO_OK)
+		return status;
+	return *noOfSamples == requested ? PICO_OK : PICO_NO_SAMPLES_AVAILABLE;
 }
 //----------------------------------------------
 

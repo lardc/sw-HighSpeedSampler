@@ -133,14 +133,14 @@ PICO_STATUS LOGIC_HandleSamplerData(uint16_t* CalcProblem, uint32_t* Index0, flo
 	SCOPE_ReadFullCounter = 0;
 	*CalcProblem = PROBLEM_NONE;
 
-	uint32_t NSamples = LOGIC_GetSamplingSamples();
+	uint32_t NSamples = SAMPLER_GetCaptureSamples();
 
 	// Get scope data
 	if ((status = SAMPLER_ConnectOutputBuffers(MEMBUF_ScopeI, NSamples, MEMBUF_ScopeV, NSamples)) == PICO_OK)
 	{
 		MEMBUF_Scope_Counter = NSamples;
 
-		sprintf_s(message, 256, "Number of samplies: %d; sampling time: %.3f", NSamples, NSamples * SAMPLING_TIME_FRACTION);
+		sprintf_s(message, 256, "Number of samples: %d; sampling time: %.3f", NSamples, NSamples * SAMPLING_TIME_FRACTION);
 		InfoPrint(IP_Info, message);
 
 		if ((status = SAMPLER_GetValues(&MEMBUF_Scope_Counter)) == PICO_OK)
