@@ -220,9 +220,11 @@ PICO_STATUS LOGIC_HandleSamplerData(uint16_t* CalcProblem, uint32_t* Index0, flo
 		sprintf_s(message, 256, "Number of samples: %d; sampling time: %.3f", NSamples, NSamples * SAMPLING_TIME_FRACTION);
 		InfoPrint(IP_Info, message);
 
-		if ((status = SAMPLER_GetValues(&MEMBUF_Scope_Counter)) == PICO_OK)
+		status = SAMPLER_GetValues(&MEMBUF_Scope_Counter);
+		PICO_STATUS stopStatus = SAMPLER_Stop();
+		if (status == PICO_OK)
 		{
-			if ((status = SAMPLER_Stop()) == PICO_OK)
+			if ((status = stopStatus) == PICO_OK)
 			{
 				// Convert to current
 				float P2_I = 0.0f, P1_I = 1.0f, P0_I = 0.0f;
@@ -467,6 +469,8 @@ PICO_STATUS LOGIC_HandleSamplerData(uint16_t* CalcProblem, uint32_t* Index0, flo
 			}
 		}
 	}
+	else
+		SAMPLER_Stop();
 
 	return status;
 }

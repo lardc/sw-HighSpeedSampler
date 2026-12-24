@@ -108,6 +108,7 @@ void CONTROL_AddRS232Timer()
 void CONTROL_DeleteRS232Timer()  
 {  
 	DeleteTimerQueueTimer(NULL, hTimer, NULL);
+	hTimer = NULL;
 }
 //----------------------------------------------
 
@@ -214,8 +215,17 @@ void CONTROL_HandleSamplerData()
 {
 	if (CONTROL_State == DS_InProcess)
 	{
-		if (SAMPLING_Finished())
+		PICO_STATUS status;
+		if (SAMPLING_Finished(&status))
 		{
+			if (status != PICO_OK)
+			{
+				SAMPLER_Stop();
+				CONTROL_DeleteRS232Timer();
+				CONTROL_SwitchStateToDisabled(DF_PICOSCOPE, status);
+				return;
+			}
+
 			bool DutTrig = false;
 			uint16_t CalcProblem = 0;
 			uint32_t Index0 = 0, Index0V = 0, IndexIrr = 0;
@@ -223,7 +233,7 @@ void CONTROL_HandleSamplerData()
 			float trs = 0, trf = 0;
 
 			InfoPrint(IP_Info, "Sampling finished");
-			PICO_STATUS status = LOGIC_HandleSamplerData(&CalcProblem, &Index0, &Irr, &trr, &Qrr, &dIdt, &Id, &Vd,
+			status = LOGIC_HandleSamplerData(&CalcProblem, &Index0, &Irr, &trr, &Qrr, &dIdt, &Id, &Vd,
 				DataTable[REG_MEASURE_MODE] != MODE_QRR, DataTable[REG_TR_050_METHOD] != 0,
 				&Index0V, &Time09, &trs, &trf, &Vr_min, DataTable[REG_VOLTAGE_AMPL], &DutTrig, &IndexIrr);
 			
@@ -330,11 +340,10 @@ bool CONTROL_DispatchAction(uint16_t ActionID, uint16_t* UserError)
 				InfoPrint(IP_Info, "Start test request");
 				if(CONTROL_State == DS_None)
 				{
-					CONTROL_AddRS232Timer();
-
 					PICO_STATUS status = LOGIC_PicoScopeActivate();
 					if (status == PICO_OK)
 					{
+						CONTROL_AddRS232Timer();
 						CONTROL_FillWPPartDefault();
 						DEVPROFILE_ResetEPs();
 						CONTROL_SetDeviceState(DS_InProcess);
@@ -355,6 +364,7 @@ bool CONTROL_DispatchAction(uint16_t ActionID, uint16_t* UserError)
 				InfoPrint(IP_Info, "Stop test request");
 				if(CONTROL_State == DS_InProcess)
 				{
+					CONTROL_DeleteRS232Timer();
 					PICO_STATUS status = SAMPLER_Stop();
 					if (status == PICO_OK)
 						CONTROL_SetDeviceState(DS_None);

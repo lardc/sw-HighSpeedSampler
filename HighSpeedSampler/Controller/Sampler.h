@@ -35,7 +35,7 @@ float SAMPLER_GetVRangeCoeff();
 float SAMPLER_GetIRangeCoeff();
 PICO_STATUS SAMPLER_ActivateSampling();
 uint32_t SAMPLER_GetCaptureSamples();
-bool SAMPLING_Finished();
+bool SAMPLING_Finished(PICO_STATUS* status);
 PICO_STATUS SAMPLER_ConnectOutputBuffers(short *BufferI, unsigned int BufferILength, short *BufferV, unsigned int BufferVLength);
 PICO_STATUS SAMPLER_GetValues(unsigned int *noOfSamples);
 PICO_STATUS SAMPLER_Stop();

@@ -65,7 +65,7 @@ const TableItemConstraint NVConstraint[DATA_TABLE_NV_SIZE] =
 										   {0, X_D_DEF3, X_D_DEF2},													// 42
 										   {0, UINT16_MAX, 0},														// 43
 										   {0, UINT16_MAX, 0},														// 44
-										   {0, UINT16_MAX, 0},														// 45
+										   {0, UINT16_MAX, X_D_DEF2},												// 45
 										   {0, UINT16_MAX, 0},														// 46
 										   {0, 20000, TRIGGER_RANGE_DEF},										// 47
 										   {(uint16_t)-19999, 19999, TRIGGER_LEVEL_DEF},						// 48
