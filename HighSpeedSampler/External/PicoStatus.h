@@ -1,7 +1,7 @@
 /**************************************************************************
 *
 * Filename:    PicoStatus.h
-* Author:      MAS
+* Copyright:   Pico Technology Limited 2002 - 2022
 * Description:
 *
 * This header files defines the status codes returned by a
@@ -10,8 +10,6 @@
 * In comments, "<API>" is a placeholder for the name of the scope or
 * data logger API. For example, for the ps5000a API, it stands for
 * "PS5000A" or "ps5000a".
-*
-* Copyright © 2002-2018 Pico Technology Ltd. All rights reserved.
 *
 *************************************************************************/
 #ifndef __PICOSTATUS_H__
@@ -46,6 +44,8 @@ typedef void * PICO_POINTER;
 #define PICO_FIRMWARE_VERSION_3                     0x0000000FUL
 
 #define PICO_FRONT_PANEL_FIRMWARE_VERSION           0x00000010UL
+
+#define PICO_BOOTLOADER_VERSION						0x10000001UL
 
 typedef uint32_t PICO_INFO;
 
@@ -154,11 +154,11 @@ typedef uint32_t PICO_INFO;
 // One or more of the conditions are incorrect.
 #define PICO_CONDITIONS                             0x00000022UL
 
-// The driver's thread is currently in the <API>Ready callback 
+// The driver's thread is currently in the <API>Ready callback
 // function and therefore the action cannot be carried out.
 #define	PICO_USER_CALLBACK                          0x00000023UL
 
-// An attempt is being made to get stored data while streaming. 
+// An attempt is being made to get stored data while streaming.
 // Either stop streaming by calling <API>Stop, or use <API>GetStreamingLatestValues.
 #define PICO_DEVICE_SAMPLING                        0x00000024UL
 
@@ -177,7 +177,7 @@ typedef uint32_t PICO_INFO;
 // The information number requested is not a valid number.
 #define PICO_INVALID_INFO                           0x00000029UL
 
-// The handle is invalid so no information is available about the device. 
+// The handle is invalid so no information is available about the device.
 // Only PICO_DRIVER_VERSION is available.
 #define PICO_INFO_UNAVAILABLE                       0x0000002AUL
 
@@ -331,7 +331,8 @@ typedef uint32_t PICO_INFO;
 // except for a PicoScope 4824 where 8 channels are allowed for rising/falling/rising_or_falling trigger directions.
 #define PICO_TOO_MANY_TRIGGER_CHANNELS_IN_USE				0x0000005FUL
 
-// When more than 4 trigger channels are set on a PicoScope 4824 and the direction is out of range.
+// If you have specified a trigger direction which is not allowed, for example specifying PICO_ABOVE
+// without another condition which crosses a threshold on another channel.
 #define PICO_INVALID_TRIGGER_DIRECTION							0x00000060UL
 
 // When more than 4 trigger channels are set and their trigger condition states are not <API>_CONDITION_TRUE.
@@ -380,7 +381,7 @@ typedef uint32_t PICO_INFO;
 // The arbitrary waveform generator is not supported by the opened device.
 #define PICO_AWG_NOT_SUPPORTED                      0x0000010FUL
 
-// Data has been requested with ETS mode set but run block has not been called, 
+// Data has been requested with ETS mode set but run block has not been called,
 // or stop has been called.
 #define PICO_ETS_NOT_RUNNING                        0x00000110UL
 
@@ -410,10 +411,12 @@ typedef uint32_t PICO_INFO;
 // There has been no new sample taken, this value has already been returned previously.
 #define PICO_WARNING_REPEAT_VALUE                   0x00000118UL
 
-// 4-channel scopes only: The DC power supply is connected.
+// The DC power supply is connected.
 #define PICO_POWER_SUPPLY_CONNECTED                 0x00000119UL
 
-// 4-channel scopes only: The DC power supply is not connected.
+// The DC power supply is not connected.
+// For many 4+ Channel devices this will mean a restricted feature set is offered e.g. for a 4 channel device - C and D are usually disabled.
+// Check the respective API programmers guide of your device for the full details.
 #define PICO_POWER_SUPPLY_NOT_CONNECTED             0x0000011AUL
 
 // Incorrect power mode passed for current power source.
@@ -465,10 +468,10 @@ typedef uint32_t PICO_INFO;
 #define PICO_NULL_CONDITIONS											0x0000012AUL
 
 // There is more than one condition pertaining to the same channel.
-#define PICO_DUPLICATE_CONDITION_SOURCE						0x0000012BUL	
+#define PICO_DUPLICATE_CONDITION_SOURCE						0x0000012BUL
 
 // The parameter relating to condition information is out of range.
-#define PICO_INVALID_CONDITION_INFO								0x0000012CUL	
+#define PICO_INVALID_CONDITION_INFO								0x0000012CUL
 
 // Reading the meta data has failed.
 #define PICO_SETTINGS_READ_FAILED									0x0000012DUL
@@ -503,7 +506,7 @@ typedef uint32_t PICO_INFO;
 // An invalid value is in the min buffer.
 #define PICO_INVALID_VALUE_IN_MIN_BUFFER					0x00000137UL
 
-// When calculating the frequency for phase conversion,  
+// When calculating the frequency for phase conversion,
 // the frequency is greater than that supported by the current variant.
 #define PICO_SIGGEN_FREQUENCY_OUT_OF_RANGE				0x00000138UL
 
@@ -520,7 +523,7 @@ typedef uint32_t PICO_INFO;
 // This is not allowed.
 #define PICO_SIGGEN_TRIGGER_AND_EXTERNAL_CLOCK_CLASH 0x0000013CUL
 
-// The AUX trigger was enabled and the external clock has been enabled, 
+// The AUX trigger was enabled and the external clock has been enabled,
 // so the AUX has been automatically disabled.
 #define PICO_WARNING_SIGGEN_AUXIO_TRIGGER_DISABLED 0x0000013DUL
 
@@ -528,11 +531,11 @@ typedef uint32_t PICO_INFO;
 // gating trigger. This is not allowed.
 #define PICO_SIGGEN_GATING_AUXIO_NOT_AVAILABLE	 	 0x00000013EUL
 
-// The AUX I/O was set by the signal generator as a gating trigger and is now being set 
+// The AUX I/O was set by the signal generator as a gating trigger and is now being set
 // as a scope trigger. This is not allowed.
 #define PICO_SIGGEN_GATING_AUXIO_ENABLED				 	 0x00000013FUL
 
-// A resource has failed to initialise. 
+// A resource has failed to initialise.
 #define PICO_RESOURCE_ERROR												 0x00000140UL
 
 // The temperature type is out of range.
@@ -595,7 +598,7 @@ typedef uint32_t PICO_INFO;
 // The intelligent probe cannot be verified.
 #define	PICO_INTELLIGENT_PROBE_CORRUPT						0x00000154UL
 
-// The callback is null, probe collection will only start when 
+// The callback is null, probe collection will only start when
 // first callback is a none null pointer.
 #define PICO_PROBE_COLLECTION_NOT_STARTED					0x00000155UL
 
@@ -614,7 +617,7 @@ typedef uint32_t PICO_INFO;
 
 #define PICO_FPGA2_FAILED														0x0000015BUL
 
-#define PICO_FPGA2_DEVICE_STATUS										0x0000015CUL	
+#define PICO_FPGA2_DEVICE_STATUS										0x0000015CUL
 
 #define PICO_ENABLE_PROGRAM_FPGA2_FAILED						0x0000015DUL
 #define PICO_NO_CHANNELS_OR_PORTS_ENABLED									0x0000015EUL
@@ -625,10 +628,10 @@ typedef uint32_t PICO_INFO;
 
 // These selection tests can be masked together to show that mode than one read selection has failed the tests,
 // therefore theses error codes cover 0x00000161UL to 0x0000016FUL.
-#define PICO_READ1_SELECTION_CHECK_FAILED						0x00000161UL
-#define PICO_READ2_SELECTION_CHECK_FAILED						0x00000162UL
-#define PICO_READ3_SELECTION_CHECK_FAILED						0x00000164UL
-#define PICO_READ4_SELECTION_CHECK_FAILED						0x00000168UL
+#define PICO_TRIGGER_READ_SELECTION_CHECK_FAILED						0x00000161UL
+#define PICO_DATA_READ1_SELECTION_CHECK_FAILED						0x00000162UL
+#define PICO_DATA_READ2_SELECTION_CHECK_FAILED						0x00000164UL
+#define PICO_DATA_READ3_SELECTION_CHECK_FAILED						0x00000168UL
 
 // The requested read is not one of the reads available in enPicoReadSelection.
 #define PICO_READ_SELECTION_OUT_OF_RANGE						0x00000170UL
@@ -709,7 +712,7 @@ typedef uint32_t PICO_INFO;
 // The expected and actual states of the ADCs do not match.
 #define PICO_ADC_SETTING_MISMATCH										0x00000189UL
 
-// The requested data type is not one of the enPicoDataType listed. 
+// The requested data type is not one of the enPicoDataType listed.
 #define PICO_DATATYPE_INVALID												0x0000018AUL
 
 // The down sample ratio mode requested does not support the enPicoDataType option chosen.
@@ -724,7 +727,7 @@ typedef uint32_t PICO_INFO;
 // The buffer for minimum data values and maximum data values are the same buffers.
 #define PICO_AGGREGATE_BUFFERS_SAME_POINTER					0x0000018EUL
 
-// The read request number of samples requested for an overlapped operation are more 
+// The read request number of samples requested for an overlapped operation are more
 // than the total number of samples to capture.
 #define PICO_OVERLAPPED_READ_VALUES_OUT_OF_RANGE		0x0000018FUL
 
@@ -749,7 +752,7 @@ typedef uint32_t PICO_INFO;
 // When adding buffers for the same read request the buffers for all ratio mode requests have to be the same size.
 #define PICO_NO_OF_SAMPLES_NEED_TO_BE_EQUAL_WHEN_ADDING_BUFFERS 0x00000196UL
 
-// The data is being processed but there is no empty data buffers available, a new data buffer needs to be set sent to the driver 
+// The data is being processed but there is no empty data buffers available, a new data buffer needs to be set sent to the driver
 // so that the data can be processed.
 #define PICO_WAITING_FOR_DATA_BUFFERS								0x00000197UL
 
@@ -770,6 +773,9 @@ typedef uint32_t PICO_INFO;
 
 // While processing data, buffers cannot be removed from the data buffers list.
 #define PICO_REMOVING_DATA_BUFFER_ENTRIES_NOT_ALLOWED_WHILE_DATA_PROCESSING  0x0000019DUL
+
+// An already enabled frequency counter must be disabled before another can be enabled
+#define PICO_TOO_MANY_FREQUENCY_COUNTERS 0x0000019EUL
 
 //  An USB request has failed.
 #define PICO_CYUSB_REQUEST_FAILED						0x00000200UL
@@ -802,10 +808,37 @@ typedef uint32_t PICO_INFO;
 #define PICO_NO_OF_CHANNEL_TRIGGER_PROPERTIES_OUT_OF_RANGE 0x0000020DUL
 
 // A probe has been plugged into a channel, but can not be identified correctly.
-#define PICO_PROBE_COMPONENT_ERROR					0x0000020EUL
+#define PICO_PROBE_COMPONENT_ERROR 0x0000020EUL
+
+// The probe is incompatible with the device channel it is connected to. This could lead to error in the measurements.
+#define PICO_INCOMPATIBLE_PROBE 0x0000020FUL
 
 // The requested channel for ETS triggering is not supported.
 #define PICO_INVALID_TRIGGER_CHANNEL_FOR_ETS              0x00000210UL
+
+// While the device is streaming the get values method is not available
+#define PICO_NOT_AVAILABLE_WHEN_STREAMING_IS_RUNNING 0x00000211UL
+
+// the requested state is not one of the enSharedTriggerWithinPreTrigger values
+#define PICO_INVALID_TRIGGER_WITHIN_PRE_TRIGGER_STATE 0x00000212UL
+
+// the number of captures have to be greater than zero
+#define PICO_ZERO_NUMBER_OF_CAPTURES_INVALID 0x00000213UL
+
+// the quantifier for a pointer, defining the length in bytes is invalid
+#define PICO_INVALID_LENGTH 0x00000214UL
+
+// the trigger delay is greater than supported by the hardware
+#define PICO_TRIGGER_DELAY_OUT_OF_RANGE 0x00000300UL
+
+// the requested threshold direction is not allowed with the specified channel
+#define PICO_INVALID_THRESHOLD_DIRECTION 0x00000301UL
+
+// the requested threshold mode is not allowed with the specified channel
+#define PICO_INVALID_THRESHOLD_MODE 0x00000302UL
+
+// The timebase is not supported or is invalid.
+#define PICO_TIMEBASE_NOT_SUPPORTED_BY_RESOLUTION 0x00000303UL
 
 // The device variant is not supported by this current driver.
 #define PICO_INVALID_VARIANT															0x00001000UL
@@ -877,6 +910,9 @@ typedef uint32_t PICO_INFO;
 
 #define PICO_INTERNAL_HEADER_ERROR 0x00002018UL
 
+// The device couldn't write the channel settings due to a hardware fault
+#define PICO_FAILED_TO_WRITE_HARDWARE_FAULT 0x00002019UL
+
 // The number of MSO's edge transitions being set is not supported by this device (RISING, FALLING, or RISING_OR_FALLING).
 #define PICO_MSO_TOO_MANY_EDGE_TRANSITIONS_WHEN_USING_PULSE_WIDTH 0x00003000UL
 
@@ -913,6 +949,12 @@ typedef uint32_t PICO_INFO;
 // A probe has been connected, but the version is not recognised.
 #define PICO_PROBE_VERSION_ERROR 0x0000300BUL
 
+// The channel with the frequency counter enabled has a probe connected that does not support this feature
+#define PICO_PROBE_DOES_NOT_SUPPORT_FREQUENCY_COUNTER 0x0000300CUL
+
+// A connected probe has been put into a mode that prevents the scope from capturing data
+#define PICO_PROBE_CONFIGURATION_PREVENTS_CAPTURE 0x0000300DUL
+
 // The requested trigger time is to long for the selected variant.
 #define PICO_AUTO_TRIGGER_TIME_TOO_LONG   0x00004000UL
 
@@ -927,6 +969,46 @@ typedef uint32_t PICO_INFO;
 
 #define PICO_MSO_POD_FAILED_UNIT 0x00005003UL
 
+// The device's EEPROM is corrupt. Contact Pico Technology support: https://www.picotech.com/tech-support.
+#define PICO_ATTENUATION_FAILED 0x00005004UL
+
+// a channel set to the 50Ohm Path has Tripped due to the input signal
+#define PICO_DC_50OHM_OVERVOLTAGE_TRIPPED 0x00005005UL
+
+// The MSO pod over current protection activated, unplug and replug the MSO pod 
+#define PICO_MSO_OVER_CURRENT_TRIPPED 0x00005006UL
+
+// Status error for when the device has overheated.
+#define PICO_NOT_RESPONDING_OVERHEATED 0x00005010UL
+
+// The USB version of the port is not supported by this variant
+#define PICO_USB_VERSION_NOT_SUPPORTED 0x00005100UL
+
+// waiting for the device to capture timed out
+#define PICO_HARDWARE_CAPTURE_TIMEOUT 0x00006000UL
+
+// waiting for the device be ready for capture timed out
+#define PICO_HARDWARE_READY_TIMEOUT   0x00006001UL
+
+// the driver is performing a capture requested by RunStreaming or RunBlock
+// to interrupt this capture call Stop on the device first
+#define PICO_HARDWARE_CAPTURING_CALL_STOP   0x00006002UL
+
+// the number of samples is less than the minimum number allowed
+#define PICO_TOO_FEW_REQUESTED_STREAMING_SAMPLES 0x00007000UL
+
+// a streaming capture has been made but re-reading the data is not allowed
+#define PICO_STREAMING_REREAD_DATA_NOT_AVAILABLE 0x00007001UL
+
+// When requesting data only Raw and one of the following aggregation data types allowed
+//   - PICO_RATIO_MODE_AGGREGATE (Min Max),
+//     PICO_RATIO_MODE_DECIMATE,
+//     PICO_RATIO_MODE_AVERAGE and/or PICO_RATIO_MODE_SUM,
+//     PICO_RATIO_MODE_DISTRIBUTION
+//
+//	 average and sum are classed as one aggregation type
+#define PICO_STREAMING_COMBINATION_OF_RAW_DATA_AND_ONE_AGGREGATION_DATA_TYPE_ALLOWED 0x00007002UL
+
 // The time stamp per waveform segment has been reset.
 #define PICO_DEVICE_TIME_STAMP_RESET							0x01000000UL
 
@@ -939,8 +1021,41 @@ typedef uint32_t PICO_INFO;
 // The trigger time failed to be calculated.
 #define PICO_TRIGGER_TIME_FAILED_TO_CALCULATE     0x02000004UL
 
+// The trigger time failed to be calculated.
+#define PICO_TRIGGER_WITHIN_A_PRE_TRIGGER_FAILED_TO_CALCULATE 0x02000008UL
+
 // The trigger time stamp was not requested.
 #define PICO_TRIGGER_TIME_STAMP_NOT_REQUESTED			0x02000100UL
+
+// RATIO_MODE_TRIGGER_DATA_FOR_TIME_CALCULATION cannot have a buffer set
+#define PICO_RATIO_MODE_TRIGGER_DATA_FOR_TIME_CALCULATION_DOES_NOT_REQUIRE_BUFFERS 0x02200000UL
+
+// it is not possible to set a buffer for RATIO_MODE_TRIGGER_DATA_FOR_TIME_CALCULATION therefore
+// information is not available pertaining to samples
+#define PICO_RATIO_MODE_TRIGGER_DATA_FOR_TIME_CALCULATION_DOES_NOT_HAVE_BUFFERS 0x02200001UL
+
+// to get the trigger time use either GetTriggerInfo or GetTriggerTimeOffset api calls
+#define PICO_RATIO_MODE_TRIGGER_DATA_FOR_TIME_CALCULATION_USE_GETTRIGGERINFO 0x02200002UL
+
+
+// PICO_RATIO_MDOE_TRIGGER and RATIO_MODE_TRIGGER_DATA_FOR_TIME_CALCULATION is not supported in streaming capture
+#define PICO_STREAMING_DOES_NOT_SUPPORT_TRIGGER_RATIO_MODES 0x02200003UL
+
+// only the PICO_TRIGGER_READ may be used to read PICO_RATIO_MODE_TRIGGER, and PICO_RATIO_MODE_TRIGGER_FOR_CALCULATION
+#define PICO_USE_THE_TRIGGER_READ 0x02200004UL
+
+// one of the PICO_DATA_READs should be used to read:
+// PICO_RATIO_MODE_RAW
+// PICO_RATIO_MODE_AGGREGATE
+// PICO_RATIO_MODE_DECIMATE
+// PICO_RATIO_MODE_AVERAGE
+#define PICO_USE_A_DATA_READ 0x02200005UL
+
+// trigger data always requires a PICO_INT16_T data type
+#define PICO_TRIGGER_READ_REQUIRES_INT16_T_DATA_TYPE 0x02200006UL
+
+// a ratio mode passed to the API call requires the number of samples to be greater than zero
+#define PICO_RATIO_MODE_REQUIRES_NUMBER_OF_SAMPLES_TO_BE_SET 0x02200007UL
 
 // Attempted to set up the signal generator with an inconsistent configuration.
 #define PICO_SIGGEN_SETTINGS_MISMATCH             0x03000010UL
@@ -1025,6 +1140,9 @@ typedef uint32_t PICO_INFO;
 #define PICO_FRONT_PANEL_MISSING 0x03003002UL
 #define PICO_ANALOGUE_FRONTEND_AND_FRONT_PANEL_MISSING 0x03003003UL
 
+// The digital board has reported an error to the driver
+#define PICO_DIGITAL_BOARD_HARDWARE_ERROR 0x03003800UL
+
 // checking if the firmware needs updating the updateRequired parameter is null
 #define PICO_FIRMWARE_UPDATE_REQUIRED_TO_USE_DEVICE_WITH_THIS_DRIVER		          0x03004000UL
 #define PICO_UPDATE_REQUIRED_NULL																				          0x03004001UL
@@ -1036,7 +1154,9 @@ typedef uint32_t PICO_INFO;
 #define PICO_FIRMWARE_FAILED_TO_RELOAD																	          0x03004007UL
 #define PICO_FIRMWARE_FAILED_TO_BE_UPDATE																          0x03004008UL
 #define PICO_FIRMWARE_VERSION_OUT_OF_RANGE															          0x03004009UL
-#define PICO_FRONTPANEL_FIRMWARE_UPDATE_REQUIRED_TO_USE_DEVICE_WITH_THIS_DRIVER   0x0300400AUL
+
+#define PICO_OPTIONAL_BOOTLOADER_UPDATE_AVAILABLE_WITH_THIS_DRIVER	0x03005000UL
+#define PICO_BOOTLOADER_VERSION_NOT_AVAILABLE 0x03005001UL
 
 #define PICO_NO_APPS_AVAILABLE                                          0x03008000UL
 #define PICO_UNSUPPORTED_APP                                            0x03008001UL

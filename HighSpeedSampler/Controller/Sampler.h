@@ -5,7 +5,7 @@
 //
 #include <stdint.h>
 #include "External\PicoStatus.h"
-#include "External\ps5000aApi.h"
+#include "External\ps2000aApi.h"
 
 // Functions
 //
@@ -13,10 +13,10 @@ PICO_STATUS SAMPLER_Open(const char* ScopeSerialVoltage, const char* ScopeSerial
 void SAMPLER_GetHandlers(int16_t* Voltage, int16_t* Current);
 PICO_STATUS SAMPLER_Init();
 PICO_STATUS SAMPLER_Close();
-PICO_STATUS SAMPLER_ConfigureChannels(PS5000A_RANGE VRange, PS5000A_RANGE IRange);
-PS5000A_RANGE SAMPLER_SelectRange(float Voltage);
-PS5000A_RANGE SAMPLER_GetSavedVRange();
-PS5000A_RANGE SAMPLER_GetSavedIRange();
+PICO_STATUS SAMPLER_ConfigureChannels(PS2000A_RANGE VRange, PS2000A_RANGE IRange);
+PS2000A_RANGE SAMPLER_SelectRange(float Voltage);
+PS2000A_RANGE SAMPLER_GetSavedVRange();
+PS2000A_RANGE SAMPLER_GetSavedIRange();
 float SAMPLER_GetVRangeCoeff();
 float SAMPLER_GetIRangeCoeff();
 PICO_STATUS SAMPLER_ActivateSampling();

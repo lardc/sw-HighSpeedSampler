@@ -37,16 +37,23 @@ PICO_STATUS LOGIC_PicoScopeInit(const char *ScopeSerialVoltage, const char *Scop
 	InfoPrint(IP_Info, "Attempt to open scopes");
 	status = SAMPLER_Open(ScopeSerialVoltage, ScopeSerialCurrent, &VOpenStatus, &IOpenStatus);
 
-	sprintf_s(message, 256, "Voltage scope open status: 0x%08x", VOpenStatus);
-	InfoPrint(status == PICO_OK ? IP_Info : IP_Warn, message);
-
-	sprintf_s(message, 256, "Current scope open status: 0x%08x", IOpenStatus);
-	InfoPrint(status == PICO_OK ? IP_Info : IP_Warn, message);
+	if (!SCOPE_CURRENT_ONLY)
+	{
+		sprintf_s(message, 256, "Voltage scope %.128s, open status: 0x%08x", ScopeSerialVoltage, VOpenStatus);
+		InfoPrint(VOpenStatus == PICO_OK ? IP_Info : IP_Warn, message);
+	}
+	if (SCOPE_CURRENT_ONLY || VOpenStatus == PICO_OK)
+	{
+		sprintf_s(message, 256, "Current scope %.128s, open status: 0x%08x", ScopeSerialCurrent, IOpenStatus);
+		InfoPrint(IOpenStatus == PICO_OK ? IP_Info : IP_Warn, message);
+	}
 
 	if (status == PICO_OK)
 	{
 		InfoPrint(IP_Info, "Scopes are opened");
 		status = SAMPLER_Init();
+		if (status != PICO_OK)
+			SAMPLER_Close();
 	}
 
 	int16_t VHandler, IHandler;
@@ -60,15 +67,19 @@ PICO_STATUS LOGIC_PicoScopeInit(const char *ScopeSerialVoltage, const char *Scop
 
 int16_t LOGIC_PicoScopeList()
 {
-	char Serials[256], message[256];
+	char Serials[256] = {}, message[320];
 	int16_t Count = 0, StringLength = 256;
 
-	ps5000aEnumerateUnits(&Count, (int8_t *)Serials, &StringLength);
+	if (ps2000aEnumerateUnits(&Count, (int8_t *)Serials, &StringLength) != PICO_OK)
+	{
+		InfoPrint(IP_Warn, "Cannot enumerate PicoScope units");
+		return 0;
+	}
 
 	sprintf_s(message, 256, "Detected scopes count: %d", Count);
 	InfoPrint(IP_Info, message);
 
-	sprintf_s(message, 256, "Detected scopes serials: %s", Serials);
+	sprintf_s(message, sizeof(message), "Detected scopes serials: %.255s", Serials);
 	InfoPrint(IP_Info, message);
 
 	return Count;
@@ -78,7 +89,7 @@ int16_t LOGIC_PicoScopeList()
 PICO_STATUS LOGIC_PicoScopeActivate()
 {
 	PICO_STATUS status;
-	PS5000A_RANGE iv_range, v_range;
+	PS2000A_RANGE iv_range, v_range;
 	float CurrentSet, CurrentSetV, VoltageSet;
 	char message[256];
 
@@ -138,10 +149,10 @@ PICO_STATUS LOGIC_HandleSamplerData(uint16_t* CalcProblem, uint32_t* Index0, flo
 			{
 				// Convert to current
 				float P2_I = 0.0f, P1_I = 1.0f, P0_I = 0.0f;
-				PS5000A_RANGE IRange = SAMPLER_GetSavedIRange();
-				if (IRange >= PS5000A_100MV && IRange <= PS5000A_5V)
+				PS2000A_RANGE IRange = SAMPLER_GetSavedIRange();
+				if (IRange >= PS2000A_100MV && IRange <= PS2000A_5V)
 				{
-					uint16_t DToffset = REG_I_3_P2 + (IRange - PS5000A_100MV) * 3;
+					uint16_t DToffset = REG_I_3_P2 + (IRange - PS2000A_100MV) * 3;
 					P2_I = (float)(int16_t)DataTable[DToffset] / 1e6f;
 					P1_I = (float)DataTable[DToffset + 1] / 1e3f;
 					P0_I = (float)(int16_t)DataTable[DToffset + 2];
@@ -168,10 +179,10 @@ PICO_STATUS LOGIC_HandleSamplerData(uint16_t* CalcProblem, uint32_t* Index0, flo
 				SPLINE_Apply(MEMBUF_fScopeIFiltered, MEMBUF_Scope_Counter);
 
 				float P2_U = 0.0f, P1_U = 1.0f, P0_U = 0.0f;
-				PS5000A_RANGE VRange = SAMPLER_GetSavedVRange();
-				if (VRange >= PS5000A_500MV && VRange <= PS5000A_10V)
+				PS2000A_RANGE VRange = SAMPLER_GetSavedVRange();
+				if (VRange >= PS2000A_500MV && VRange <= PS2000A_10V)
 				{
-					uint16_t DToffset = REG_U_5_P2 + (VRange - PS5000A_500MV) * 3;
+					uint16_t DToffset = REG_U_5_P2 + (VRange - PS2000A_500MV) * 3;
 					P2_U = (float)(int16_t)DataTable[DToffset] / 1e6f;
 					P1_U = (float)DataTable[DToffset + 1] / 1e3f;
 					P0_U = (float)(int16_t)DataTable[DToffset + 2];
