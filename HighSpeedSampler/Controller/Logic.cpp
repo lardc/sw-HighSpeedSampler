@@ -43,7 +43,7 @@ static Calibration LOGIC_ReadCalibration(uint16_t offset)
 
 	return {
 		(int16_t)DataTable[offset] / 1e6f,
-		DataTable[offset + 1] / 1e3f,
+		(int16_t)DataTable[offset + 1] / 1e3f,
 		(float)(int16_t)DataTable[offset + 2]
 	};
 }

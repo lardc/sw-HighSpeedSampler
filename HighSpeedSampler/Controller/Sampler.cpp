@@ -55,8 +55,10 @@ PICO_STATUS SAMPLER_OpenX(const char *SerialNumber, int16_t *Handler, PICO_STATU
 		return PICO_OK;
 	}
 
-	*OpenStatus = ps2000aOpenUnit(Handler, (int8_t *)SerialNumber);
-	return *OpenStatus;
+	const PICO_STATUS status = ps2000aOpenUnit(Handler, (int8_t *)SerialNumber);
+	if (OpenStatus)
+		*OpenStatus = status;
+	return status;
 }
 //----------------------------------------------
 
@@ -69,7 +71,10 @@ PICO_STATUS SAMPLER_Open(const char *ScopeSerialVoltage, const char *ScopeSerial
 		(!SCOPE_CURRENT_ONLY && (!ScopeSerialVoltage || !*ScopeSerialVoltage ||
 			strcmp(ScopeSerialCurrent, ScopeSerialVoltage) == 0))))
 	{
-		*VOpenStatus = *IOpenStatus = PICO_INVALID_PARAMETER;
+		if (VOpenStatus)
+			*VOpenStatus = PICO_INVALID_PARAMETER;
+		if (IOpenStatus)
+			*IOpenStatus = PICO_INVALID_PARAMETER;
 		InfoPrint(IP_Err, "Check scope serial numbers: each active scope requires a distinct serial");
 		return PICO_INVALID_PARAMETER;
 	}

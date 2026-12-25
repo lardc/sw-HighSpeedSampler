@@ -45,7 +45,7 @@ static volatile bool SlowSemaphore = false;
 //
 void SlowTimerRoutineX(bool TimerExec);
 void CALLBACK FastTimerRoutine(PVOID lpParam, BOOL TimerOrWaitFired);
-void CALLBACK SlowTimerRoutine(PVOID lpParam, BOOL TimerOrWaitFired);
+void CALLBACK SlowTimerRoutine(PVOID lpParam, BOOLEAN TimerOrWaitFired);
 bool CONTROL_DispatchAction(uint16_t ActionID, uint16_t* UserError);
 void CONTROL_SetDeviceState(DeviceState NewState);
 void CONTROL_SwitchStateToFault(uint16_t FaultReason, uint16_t FaultReasonEx);
@@ -101,13 +101,37 @@ void CONTROL_TimerInit()
 
 void CONTROL_AddRS232Timer()
 {
-	CreateTimerQueueTimer(&hTimer, NULL, (WAITORTIMERCALLBACK)&SlowTimerRoutine, NULL, 0, TIMER_SLOW_PERIOD, WT_EXECUTEDEFAULT);
+	if (hTimer != NULL)
+		return;
+
+	if (!CreateTimerQueueTimer(&hTimer, NULL, SlowTimerRoutine, NULL, 0, TIMER_SLOW_PERIOD, WT_EXECUTEDEFAULT))
+	{
+		const DWORD error = GetLastError();
+		hTimer = NULL;
+		char message[128];
+		sprintf_s(message, sizeof(message), "Cannot create RS-232 timer: %lu", error);
+		InfoPrint(IP_Err, message);
+	}
 }
 //----------------------------------------------
 
-void CONTROL_DeleteRS232Timer()  
-{  
-	DeleteTimerQueueTimer(NULL, hTimer, NULL);
+void CONTROL_DeleteRS232Timer()
+{
+	if (hTimer == NULL)
+		return;
+
+	if (!DeleteTimerQueueTimer(NULL, hTimer, NULL))
+	{
+		const DWORD error = GetLastError();
+		// Pending callbacks complete asynchronously after the timer is cancelled.
+		if (error != ERROR_IO_PENDING)
+		{
+			char message[128];
+			sprintf_s(message, sizeof(message), "Cannot delete RS-232 timer: %lu", error);
+			InfoPrint(IP_Err, message);
+			return;
+		}
+	}
 	hTimer = NULL;
 }
 //----------------------------------------------
@@ -117,7 +141,7 @@ void CALLBACK FastTimerRoutine(PVOID lpParam, BOOL TimerOrWaitFired)
 	CONTROL_TimeCounter += TIMER_FAST_PERIOD;
 }
 //----------------------------------------------
-void CALLBACK SlowTimerRoutine(PVOID lpParam, BOOL TimerOrWaitFired)
+void CALLBACK SlowTimerRoutine(PVOID lpParam, BOOLEAN TimerOrWaitFired)
 {
 	SlowTimerRoutineX(true);
 }
@@ -220,8 +244,8 @@ void CONTROL_HandleSamplerData()
 		{
 			if (status != PICO_OK)
 			{
-				SAMPLER_Stop();
 				CONTROL_DeleteRS232Timer();
+				SAMPLER_Stop();
 				CONTROL_SwitchStateToDisabled(DF_PICOSCOPE, status);
 				return;
 			}
