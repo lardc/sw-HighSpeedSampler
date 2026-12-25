@@ -2,7 +2,7 @@
 #define __GLOBAL_H__
 
 #include <stdint.h>
-#include "External\ps5000aApi.h"
+#include "External\ps2000aApi.h"
 
 // Definitions
 //
@@ -28,10 +28,8 @@
 #define MODE_QRR_TQ					1
 //
 // Sampling settings
-#define SAMPLING_ACTIVE_CHANNEL		PS5000A_CHANNEL_A	// Sampling active channel
-#define SAMPLING_OFF_CHANNEL		PS5000A_CHANNEL_B	// Turned off channel channel
-#define SAMPLING_DEFAULT_RANGE		PS5000A_20V			// Default sampling current range
-#define SAMPLING_RESOLUTION			PS5000A_DR_15BIT	// Sampling resolution
+#define SAMPLING_ACTIVE_CHANNEL		PS2000A_CHANNEL_A	// Sampling active channel
+#define SAMPLING_DEFAULT_RANGE		PS2000A_20V			// Default sampling current range
 #define SAMPLING_TIME_BASE			3					// Sampling timebase
 #define SAMPLING_TIME_FRACTION		0.008f				// Sampling time fraction (in us)
 #define SAMPLING_SAMPLES			800000L				// Number of samples in block mode
@@ -40,9 +38,7 @@
 #define SAMPLING_T_CONST			1200.0f				// Sampling time constant (in us)
 //
 // Trigger settings
-#define TRIGGER_SOURCE				PS5000A_EXTERNAL	// Trigger source channel
-#define TRIGGER_MODE				PS5000A_RISING		// Triggering mode
-#define TRIGGER_LEVEL				2000				// In ticks of 16bit range, signed value
+#define TRIGGER_SOURCE				PS2000A_CHANNEL_B	// Trigger source channel
 //
 // Serial port
 #define TIMER_FAST_PERIOD			20

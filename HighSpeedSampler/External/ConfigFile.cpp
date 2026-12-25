@@ -26,7 +26,7 @@ ConfigFile::ConfigFile(std::string const& configFile) {
   std::string name;
   std::string value;
   std::string inSection;
-  int posEqual;
+  std::string::size_type posEqual;
   while (std::getline(file,line)) {
 
     if (! line.length()) continue;

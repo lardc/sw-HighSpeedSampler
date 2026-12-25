@@ -22,13 +22,13 @@ const TableItemConstraint NVConstraint[DATA_TABLE_NV_SIZE] =
 									  {
 										   {1, UINT16_MAX, X_D_DEF2},												// 0
 										   {1, X_D_DEF3, X_D_DEF2},													// 1
-										   {1, UINT16_MAX, X_D_DEF2},												// 2
-										   {1, X_D_DEF3, X_D_DEF2},													// 3
-										   {0, UINT16_MAX, 0},														// 4
+										   {0, 0, 0},																// 2
+										   {0, 0, 0},																// 3
+										   {0, 0, 0},																// 4
 										   {NO, YES, NO},															// 5
-										   {1, UINT16_MAX, X_D_DEF2},												// 6
-										   {1, X_D_DEF3, X_D_DEF2},													// 7
-										   {0, UINT16_MAX, 0},														// 8
+										   {0, 0, 0},																// 6
+										   {0, 0, 0},																// 7
+										   {0, 0, 0},																// 8
 										   {1, UINT16_MAX, X_D_DEF2},												// 9
 										   {1, X_D_DEF3, X_D_DEF2},													// 10
 										   {0, UINT16_MAX, 0},														// 11
@@ -65,11 +65,11 @@ const TableItemConstraint NVConstraint[DATA_TABLE_NV_SIZE] =
 										   {0, X_D_DEF3, X_D_DEF2},													// 42
 										   {0, UINT16_MAX, 0},														// 43
 										   {0, UINT16_MAX, 0},														// 44
-										   {0, UINT16_MAX, 0},														// 45
+										   {0, UINT16_MAX, X_D_DEF2},												// 45
 										   {0, UINT16_MAX, 0},														// 46
-										   {0, 0, 0},																// 47
-										   {0, 0, 0},																// 48
-										   {0, 0, 0},																// 49
+										   {0, 20000, TRIGGER_RANGE_DEF},										// 47
+										   {(uint16_t)-19999, 19999, TRIGGER_LEVEL_DEF},						// 48
+										   {0, 1, TRIGGER_EDGE_DEF},											// 49
 										   {1, UINT16_MAX, FLATTOP_DUT_US_DEF},										// 50
 										   {1, 1000, FLATTOP_DUT_HYST_DEF},											// 51
 										   {0, 0, 0},																// 52

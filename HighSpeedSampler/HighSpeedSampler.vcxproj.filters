@@ -36,10 +36,10 @@
     <ClInclude Include="targetver.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="VendorLib\PicoStatus.h">
+    <ClInclude Include="External\PicoStatus.h">
       <Filter>External</Filter>
     </ClInclude>
-    <ClInclude Include="VendorLib\ps5000aApi.h">
+    <ClInclude Include="External\ps2000aApi.h">
       <Filter>External</Filter>
     </ClInclude>
     <ClInclude Include="Interface\CRC16.h">

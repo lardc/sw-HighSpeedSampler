@@ -5,7 +5,31 @@
 //
 #include <stdint.h>
 #include "External\PicoStatus.h"
-#include "External\ps5000aApi.h"
+#include "External\ps2000aApi.h"
+
+struct SamplerRange
+{
+	PS2000A_RANGE id;
+	int millivolts;
+	uint16_t currentCalibration;
+	uint16_t voltageCalibration;
+
+	float Volts() const { return millivolts / 1000.0f; }
+};
+
+struct SamplerAdcLimits
+{
+	int16_t minimum;
+	int16_t maximum;
+
+	float Normalize(int16_t sample) const
+	{
+		return sample < 0 ? (float)sample / -(int)minimum : (float)sample / maximum;
+	}
+};
+
+const SamplerAdcLimits& SAMPLER_GetCurrentLimits();
+const SamplerAdcLimits& SAMPLER_GetVoltageLimits();
 
 // Functions
 //
@@ -13,16 +37,11 @@ PICO_STATUS SAMPLER_Open(const char* ScopeSerialVoltage, const char* ScopeSerial
 void SAMPLER_GetHandlers(int16_t* Voltage, int16_t* Current);
 PICO_STATUS SAMPLER_Init();
 PICO_STATUS SAMPLER_Close();
-PICO_STATUS SAMPLER_ConfigureChannels(PS5000A_RANGE VRange, PS5000A_RANGE IRange);
-PS5000A_RANGE SAMPLER_SelectRange(float Voltage);
-PS5000A_RANGE SAMPLER_GetSavedVRange();
-PS5000A_RANGE SAMPLER_GetSavedIRange();
-float SAMPLER_GetVRangeCoeff();
-float SAMPLER_GetIRangeCoeff();
+PICO_STATUS SAMPLER_ConfigureChannels(PS2000A_RANGE VRange, PS2000A_RANGE IRange);
+SamplerRange SAMPLER_SelectRange(float voltage);
 PICO_STATUS SAMPLER_ActivateSampling();
-bool SAMPLING_Finished();
-PICO_STATUS SAMPLER_ConnectOutputBuffers(short *BufferI, unsigned int BufferILength, short *BufferV, unsigned int BufferVLength);
-PICO_STATUS SAMPLER_GetValues(unsigned int *noOfSamples);
+bool SAMPLING_Finished(PICO_STATUS* status);
+PICO_STATUS SAMPLER_ReadBlock(int16_t* current, int16_t* voltage, uint32_t* samples);
 PICO_STATUS SAMPLER_Stop();
 
 #endif	// __SAMPLER_H__

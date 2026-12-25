@@ -8,14 +8,42 @@
 //
 #include "Global.h"
 #include "Logic.h"
+#include "Platform/Constraints.h"
+#include "Platform/DeviceObjectDictionary.h"
 #include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <mutex>
+
+// Ascending full scales. A zero calibration address selects the identity polynomial.
+static const SamplerRange Ranges[] =
+{
+	// Driver range    mV     Current      Voltage
+	{ PS2000A_20MV,     20,   0,           0          },
+	{ PS2000A_50MV,     50,   0,           0          },
+	{ PS2000A_100MV,   100,   REG_I_3_P2,  0          },
+	{ PS2000A_200MV,   200,   REG_I_4_P2,  0          },
+	{ PS2000A_500MV,   500,   REG_I_5_P2,  REG_U_5_P2 },
+	{ PS2000A_1V,     1000,   REG_I_6_P2,  REG_U_6_P2 },
+	{ PS2000A_2V,     2000,   REG_I_7_P2,  REG_U_7_P2 },
+	{ PS2000A_5V,     5000,   REG_I_8_P2,  REG_U_8_P2 },
+	{ PS2000A_10V,   10000,   0,           REG_U_9_P2 },
+	{ PS2000A_20V,   20000,   0,           0          }
+};
 
 // Variables
 //
 static int16_t VHandler, IHandler;
+static SamplerAdcLimits CurrentLimits, VoltageLimits;
+static uint32_t CaptureSamples;
 static bool SamplingVDone = false, SamplingIDone = false;
-static bool SamplingVLogged = false, SamplingILogged = false;
-static PS5000A_RANGE SavedVRange = SAMPLING_DEFAULT_RANGE, SavedIRange = SAMPLING_DEFAULT_RANGE;
+static std::mutex CaptureLock;
+static uintptr_t CaptureId;
+static PICO_STATUS CaptureStatus = PICO_OK;
+
+static PS2000A_RANGE TriggerRange;
+static int TriggerRangeMv, TriggerThresholdMv;
+static PS2000A_THRESHOLD_DIRECTION TriggerEdge;
 
 // Functions
 //
@@ -27,25 +55,10 @@ PICO_STATUS SAMPLER_OpenX(const char *SerialNumber, int16_t *Handler, PICO_STATU
 		return PICO_OK;
 	}
 
-	PICO_STATUS ret_val = ps5000aOpenUnit(Handler, (int8_t *)SerialNumber, SAMPLING_RESOLUTION);
-
-	switch (ret_val)
-	{
-		case PICO_OK:
-		case PICO_POWER_SUPPLY_NOT_CONNECTED:
-		case PICO_EEPROM_CORRUPT:
-		case PICO_USB3_0_DEVICE_NON_USB3_0_PORT:
-			{
-				*OpenStatus = ret_val;
-				ret_val = ps5000aChangePowerSource(*Handler, PICO_POWER_SUPPLY_NOT_CONNECTED);
-			}
-			break;
-
-		default:
-			break;
-	}
-
-	return ret_val;
+	const PICO_STATUS status = ps2000aOpenUnit(Handler, (int8_t *)SerialNumber);
+	if (OpenStatus)
+		*OpenStatus = status;
+	return status;
 }
 //----------------------------------------------
 
@@ -54,8 +67,28 @@ PICO_STATUS SAMPLER_Open(const char *ScopeSerialVoltage, const char *ScopeSerial
 	PICO_STATUS ret_val = PICO_OK;
 	VHandler = IHandler = -1;
 
+	if (!DIAG_EMULATE_SCOPES && (!ScopeSerialCurrent || !*ScopeSerialCurrent ||
+		(!SCOPE_CURRENT_ONLY && (!ScopeSerialVoltage || !*ScopeSerialVoltage ||
+			strcmp(ScopeSerialCurrent, ScopeSerialVoltage) == 0))))
+	{
+		if (VOpenStatus)
+			*VOpenStatus = PICO_INVALID_PARAMETER;
+		if (IOpenStatus)
+			*IOpenStatus = PICO_INVALID_PARAMETER;
+		InfoPrint(IP_Err, "Check scope serial numbers: each active scope requires a distinct serial");
+		return PICO_INVALID_PARAMETER;
+	}
+
 	if (SCOPE_CURRENT_ONLY || (ret_val = SAMPLER_OpenX(ScopeSerialVoltage, &VHandler, VOpenStatus)) == PICO_OK)
+	{
 		ret_val = SAMPLER_OpenX(ScopeSerialCurrent, &IHandler, IOpenStatus);
+		if (ret_val != PICO_OK && VHandler >= 0)
+		{
+			PICO_STATUS close_status = DIAG_EMULATE_SCOPES ? PICO_OK : ps2000aCloseUnit(VHandler);
+			if (close_status == PICO_OK)
+				VHandler = -1;
+		}
+	}
 
 	return ret_val;
 }
@@ -68,30 +101,88 @@ void SAMPLER_GetHandlers(int16_t* Voltage, int16_t* Current)
 }
 //----------------------------------------------
 
-PICO_STATUS SAMPLER_ConfigureSamplingRate()
+static PICO_STATUS SAMPLER_CheckTimebase(int16_t handler, int32_t samples)
+{
+	float intervalNs = 0;
+	int32_t maxSamples = 0;
+	PICO_STATUS status = ps2000aGetTimebase2(handler, SAMPLING_TIME_BASE, samples, &intervalNs, 1, &maxSamples, 0);
+	if (status != PICO_OK)
+		return status;
+	if (fabsf(intervalNs - SAMPLING_TIME_FRACTION * 1000.0f) > 0.001f)
+		return PICO_INVALID_TIMEBASE;
+	return maxSamples < samples ? PICO_TOO_MANY_SAMPLES : PICO_OK;
+}
+
+static PICO_STATUS SAMPLER_ConfigureSamplingRate(int32_t samples)
 {
 	if (DIAG_EMULATE_SCOPES)
 		return PICO_OK;
 
-	uint32_t samples = LOGIC_GetSamplingSamples();
-	PICO_STATUS ret_val = PICO_OK;
-	if (SCOPE_CURRENT_ONLY || (ret_val = ps5000aGetTimebase(VHandler, SAMPLING_TIME_BASE, samples, NULL, NULL, 0)) == PICO_OK)
-		ret_val = ps5000aGetTimebase(IHandler, SAMPLING_TIME_BASE, samples, NULL, NULL, 0);
-
-	return ret_val;
+	PICO_STATUS status = SCOPE_CURRENT_ONLY ? PICO_OK : SAMPLER_CheckTimebase(VHandler, samples);
+	return status == PICO_OK ? SAMPLER_CheckTimebase(IHandler, samples) : status;
 }
 //----------------------------------------------
 
-PICO_STATUS SAMPLER_ConfigureTrigger()
+static bool SAMPLER_LoadTrigger()
+{
+	// Legacy tables have zero in the reserved range register.
+	const int configuredRange = DataTable[REG_TRIGGER_RANGE];
+	const int rangeMv = configuredRange ? configuredRange : TRIGGER_RANGE_DEF;
+	const int thresholdMv = configuredRange ? (int16_t)DataTable[REG_TRIGGER_LEVEL] : TRIGGER_LEVEL_DEF;
+	const int edge = configuredRange ? DataTable[REG_TRIGGER_EDGE] : TRIGGER_EDGE_DEF;
+	if (edge > 1 || abs(thresholdMv) >= rangeMv)
+		return false;
+
+	// Use the exact B range, without the measurement channel's safety factor.
+	for (const auto& range : Ranges)
+	{
+		if (range.millivolts == rangeMv)
+		{
+			TriggerEdge = edge ? PS2000A_FALLING : PS2000A_RISING;
+			TriggerRange = range.id;
+			TriggerRangeMv = rangeMv;
+			TriggerThresholdMv = thresholdMv;
+			return true;
+		}
+	}
+	return false;
+}
+
+const SamplerAdcLimits& SAMPLER_GetCurrentLimits()
+{
+	return CurrentLimits;
+}
+
+const SamplerAdcLimits& SAMPLER_GetVoltageLimits()
+{
+	return VoltageLimits;
+}
+
+static PICO_STATUS SAMPLER_ReadLimits(int16_t handler, SamplerAdcLimits& limits)
+{
+	PICO_STATUS status = ps2000aMinimumValue(handler, &limits.minimum);
+	if (status != PICO_OK)
+		return status;
+	status = ps2000aMaximumValue(handler, &limits.maximum);
+	if (status != PICO_OK)
+		return status;
+	return limits.minimum < 0 && limits.maximum > 0 ? PICO_OK : PICO_INVALID_PARAMETER;
+}
+
+static PICO_STATUS SAMPLER_ConfigureTriggerX(int16_t handler, const SamplerAdcLimits& limits)
+{
+	const int limit = TriggerThresholdMv < 0 ? -(int)limits.minimum : limits.maximum;
+	int16_t level = (int16_t)lroundf((float)TriggerThresholdMv * limit / TriggerRangeMv);
+	return ps2000aSetSimpleTrigger(handler, 1, TRIGGER_SOURCE, level, TriggerEdge, 0, 0);
+}
+
+static PICO_STATUS SAMPLER_ConfigureTrigger()
 {
 	if (DIAG_EMULATE_SCOPES)
 		return PICO_OK;
 
-	PICO_STATUS ret_val = PICO_OK;
-	if (SCOPE_CURRENT_ONLY || (ret_val = ps5000aSetSimpleTrigger(VHandler, 1, TRIGGER_SOURCE, TRIGGER_LEVEL, TRIGGER_MODE, 0, 0)) == PICO_OK)
-		ret_val = ps5000aSetSimpleTrigger(IHandler, 1, TRIGGER_SOURCE, TRIGGER_LEVEL, TRIGGER_MODE, 0, 0);
-
-	return ret_val;
+	PICO_STATUS status = SCOPE_CURRENT_ONLY ? PICO_OK : SAMPLER_ConfigureTriggerX(VHandler, VoltageLimits);
+	return status == PICO_OK ? SAMPLER_ConfigureTriggerX(IHandler, CurrentLimits) : status;
 }
 //----------------------------------------------
 
@@ -100,96 +191,33 @@ PICO_STATUS SAMPLER_Init()
 	if (DIAG_EMULATE_SCOPES)
 		return PICO_OK;
 
-	PICO_STATUS ret_val = PICO_OK;
-	if ((ret_val = SAMPLER_ConfigureChannels(SAMPLING_DEFAULT_RANGE, SAMPLING_DEFAULT_RANGE)) == PICO_OK)
-		if ((ret_val = SAMPLER_ConfigureSamplingRate()) == PICO_OK)
-			return SAMPLER_ConfigureTrigger();
-	
-	return ret_val;
-}
-//----------------------------------------------
-
-PS5000A_RANGE SAMPLER_SelectRange(float Voltage)
-{
-	float v = (float)fabsf(Voltage * SAMPLING_SAFE_RANGE_RATIO);
-
-	if (v < 0.01f)
-		return PS5000A_10MV;
-	else if (v < 0.02f)
-		return PS5000A_20MV;
-	else if (v < 0.05f)
-		return PS5000A_50MV;
-	else if (v < 0.1f)
-		return PS5000A_100MV;
-	else if (v < 0.2f)
-		return PS5000A_200MV;
-	else if (v < 0.5f)
-		return PS5000A_500MV;
-	else if (v < 1.0f)
-		return PS5000A_1V;
-	else if (v < 2.0f)
-		return PS5000A_2V;
-	else if (v < 5.0f)
-		return PS5000A_5V;
-	else if (v < 10.0f)
-		return PS5000A_10V;
-	else
-		return PS5000A_20V;
-}
-//----------------------------------------------
-
-PS5000A_RANGE SAMPLER_GetSavedVRange()
-{
-	return SavedVRange;
-}
-//----------------------------------------------
-
-PS5000A_RANGE SAMPLER_GetSavedIRange()
-{
-	return SavedIRange;
-}
-//----------------------------------------------
-
-float SAMPLER_GetRangeCoeff(PS5000A_RANGE Range)
-{
-	switch (Range)
+	PICO_STATUS status = SAMPLER_ReadLimits(IHandler, CurrentLimits);
+	if (status != PICO_OK)
+		return status;
+	if (!SCOPE_CURRENT_ONLY)
 	{
-		case PS5000A_10MV:
-			return 0.01f;
-		case PS5000A_20MV:
-			return 0.02f;
-		case PS5000A_50MV:
-			return 0.05f;
-		case PS5000A_100MV:
-			return 0.1f;
-		case PS5000A_200MV:
-			return 0.2f;
-		case PS5000A_500MV:
-			return 0.5f;
-		case PS5000A_1V:
-			return 1.0f;
-		case PS5000A_2V:
-			return 2.0f;
-		case PS5000A_5V:
-			return 5.0f;
-		case PS5000A_10V:
-			return 10.0f;
-		case PS5000A_20V:
-		default:
-			return 20.0f;
+		status = SAMPLER_ReadLimits(VHandler, VoltageLimits);
+		if (status != PICO_OK)
+			return status;
 	}
+
+	status = SAMPLER_ConfigureChannels(SAMPLING_DEFAULT_RANGE, SAMPLING_DEFAULT_RANGE);
+	if (status != PICO_OK)
+		return status;
+	status = SAMPLER_ConfigureSamplingRate(LOGIC_GetSamplingSamples());
+	if (status != PICO_OK)
+		return status;
+	return SAMPLER_ConfigureTrigger();
 }
 //----------------------------------------------
 
-float SAMPLER_GetVRangeCoeff()
+SamplerRange SAMPLER_SelectRange(float voltage)
 {
-	return SAMPLER_GetRangeCoeff(SavedVRange);
-}
-//----------------------------------------------
-
-float SAMPLER_GetIRangeCoeff()
-{
-	return SAMPLER_GetRangeCoeff(SavedIRange);
+	const float required = fabsf(voltage * SAMPLING_SAFE_RANGE_RATIO);
+	for (const auto& range : Ranges)
+		if (required < range.Volts())
+			return range;
+	return Ranges[_countof(Ranges) - 1];
 }
 //----------------------------------------------
 
@@ -198,33 +226,34 @@ PICO_STATUS SAMPLER_Close()
 	if (DIAG_EMULATE_SCOPES)
 		return PICO_OK;
 
-	PICO_STATUS ret_val = PICO_OK;
-	if (SCOPE_CURRENT_ONLY || (ret_val = ps5000aCloseUnit(VHandler)) == PICO_OK)
-		ret_val = ps5000aCloseUnit(IHandler);
-
-	return ret_val;
+	PICO_STATUS vStatus = SCOPE_CURRENT_ONLY ? PICO_OK : ps2000aCloseUnit(VHandler);
+	PICO_STATUS iStatus = ps2000aCloseUnit(IHandler);
+	return vStatus != PICO_OK ? vStatus : iStatus;
 }
 //----------------------------------------------
 
-PICO_STATUS SAMPLER_ConfigureChannelsX(int16_t Handler, PS5000A_RANGE Range)
+PICO_STATUS SAMPLER_ConfigureChannelsX(int16_t Handler, PS2000A_RANGE Range)
 {
 	if (DIAG_EMULATE_SCOPES)
 		return PICO_OK;
 
 	PICO_STATUS ret_val = PICO_OK;
-	if ((ret_val = ps5000aSetChannel(Handler, SAMPLING_ACTIVE_CHANNEL, 1, PS5000A_DC, Range, 0)) == PICO_OK)
-		ret_val = ps5000aSetChannel(Handler, SAMPLING_OFF_CHANNEL, 0, PS5000A_DC, PS5000A_20V, 0);
+	if ((ret_val = ps2000aSetChannel(Handler, SAMPLING_ACTIVE_CHANNEL, 1, PS2000A_DC, Range, 0)) == PICO_OK)
+		ret_val = ps2000aSetChannel(Handler, TRIGGER_SOURCE, 1, PS2000A_DC, TriggerRange, 0);
 
 	return ret_val;
 }
 //----------------------------------------------
 
-PICO_STATUS SAMPLER_ConfigureChannels(PS5000A_RANGE VRange, PS5000A_RANGE IRange)
+PICO_STATUS SAMPLER_ConfigureChannels(PS2000A_RANGE VRange, PS2000A_RANGE IRange)
 {
 	PICO_STATUS ret_val = PICO_OK;
 
-	SavedVRange = VRange;
-	SavedIRange = IRange;
+	if (!SAMPLER_LoadTrigger())
+	{
+		InfoPrint(IP_Err, "Invalid trigger settings in registers 47-49");
+		return PICO_INVALID_PARAMETER;
+	}
 
 	if (SCOPE_CURRENT_ONLY || (ret_val = SAMPLER_ConfigureChannelsX(VHandler, VRange)) == PICO_OK)
 		ret_val = SAMPLER_ConfigureChannelsX(IHandler, IRange);
@@ -233,98 +262,126 @@ PICO_STATUS SAMPLER_ConfigureChannels(PS5000A_RANGE VRange, PS5000A_RANGE IRange
 }
 //----------------------------------------------
 
-void PREF4 SAMPLER_CallBack(int16_t Handler, PICO_STATUS status, void *pParameter)
+void __stdcall SAMPLER_CallBack(int16_t Handler, PICO_STATUS status, void *pParameter)
 {
+	std::lock_guard<std::mutex> guard(CaptureLock);
+	if (reinterpret_cast<uintptr_t>(pParameter) != CaptureId)
+		return; // A cancelled block may complete after the next start.
+
 	if (Handler == VHandler)
 		SamplingVDone = true;
 	else if (Handler == IHandler)
 		SamplingIDone = true;
+	else
+		return;
+
+	if (CaptureStatus == PICO_OK)
+		CaptureStatus = status;
 }
 //----------------------------------------------
 
 PICO_STATUS SAMPLER_ActivateSampling()
 {
-	if (DIAG_EMULATE_SCOPES)
+	CaptureSamples = LOGIC_GetSamplingSamples();
+	void* context;
 	{
-		SamplingVDone = SamplingIDone = true;
-		SamplingVLogged = SamplingILogged = false;
+		std::lock_guard<std::mutex> guard(CaptureLock);
+		context = reinterpret_cast<void*>(++CaptureId);
+		CaptureStatus = PICO_OK;
+		SamplingVDone = SCOPE_CURRENT_ONLY || DIAG_EMULATE_SCOPES;
+		SamplingIDone = DIAG_EMULATE_SCOPES;
+	}
+	if (DIAG_EMULATE_SCOPES)
 		return PICO_OK;
+
+	PICO_STATUS ret_val;
+	ret_val = SAMPLER_ConfigureSamplingRate(CaptureSamples);
+	if (ret_val != PICO_OK)
+		return ret_val;
+
+	// Re-arm B after the last channel configuration.
+	ret_val = SAMPLER_ConfigureTrigger();
+	if (ret_val != PICO_OK)
+	{
+		char message[256];
+		sprintf_s(message, 256, "Channel B trigger setup failed: 0x%08x", ret_val);
+		InfoPrint(IP_Err, message);
+		return ret_val;
 	}
 
-	PICO_STATUS ret_val = PICO_OK;
-	SamplingVDone = SamplingIDone = false;
-	SamplingVLogged = SamplingILogged = false;
-
-	if (SCOPE_CURRENT_ONLY)
-		SamplingVDone = true;
-
-	uint32_t samples = LOGIC_GetSamplingSamples();
 	if (SCOPE_CURRENT_ONLY ||
-		(ret_val = ps5000aRunBlock(VHandler, 0, samples, SAMPLING_TIME_BASE, NULL, 0, SAMPLER_CallBack, NULL)) == PICO_OK)
-			ret_val = ps5000aRunBlock(IHandler, 0, samples, SAMPLING_TIME_BASE, NULL, 0, SAMPLER_CallBack, NULL);
+		(ret_val = ps2000aRunBlock(VHandler, 0, CaptureSamples, SAMPLING_TIME_BASE, 1, NULL, 0, SAMPLER_CallBack, context)) == PICO_OK)
+	{
+		ret_val = ps2000aRunBlock(IHandler, 0, CaptureSamples, SAMPLING_TIME_BASE, 1, NULL, 0, SAMPLER_CallBack, context);
+		if (ret_val != PICO_OK && !SCOPE_CURRENT_ONLY)
+			ps2000aStop(VHandler);
+	}
 
 	return ret_val;
 }
 //----------------------------------------------
 
-bool SAMPLING_Finished()
+bool SAMPLING_Finished(PICO_STATUS* status)
 {
-	if (SamplingVDone)
-	{
-		if (!SamplingVLogged)
-		{
-			InfoPrint(IP_Info, "V Sampling Finish");
-			SamplingVLogged = true;
-		}
-		if (SamplingIDone && !SamplingILogged)
-		{
-			InfoPrint(IP_Info, "I Sampling Finish");
-			SamplingILogged = true;
-		}
-	}
-	return (SamplingVDone && SamplingIDone);
+	std::lock_guard<std::mutex> guard(CaptureLock);
+	*status = CaptureStatus;
+	return CaptureStatus != PICO_OK || (SamplingVDone && SamplingIDone);
 }
 //----------------------------------------------
 
-PICO_STATUS SAMPLER_ConnectOutputBuffers(short *BufferI, unsigned int BufferILength, short *BufferV, unsigned int BufferVLength)
+static PICO_STATUS SAMPLER_ReadChannel(int16_t handler)
 {
+	uint32_t received = CaptureSamples;
+	PICO_STATUS status = ps2000aGetValues(handler, 0, &received, 1, PS2000A_RATIO_MODE_NONE, 0, NULL);
+	if (status != PICO_OK)
+		return status;
+	return received == CaptureSamples ? PICO_OK : PICO_NO_SAMPLES_AVAILABLE;
+}
+
+PICO_STATUS SAMPLER_ReadBlock(int16_t* current, int16_t* voltage, uint32_t* samples)
+{
+	*samples = 0;
 	if (DIAG_EMULATE_SCOPES)
 		return PICO_OK;
 
-	PICO_STATUS ret_val = PICO_OK;
-	if (SCOPE_CURRENT_ONLY ||
-		(ret_val = ps5000aSetDataBuffer(VHandler, SAMPLING_ACTIVE_CHANNEL, BufferV, BufferVLength, 0, PS5000A_RATIO_MODE_NONE)) == PICO_OK)
-		ret_val = ps5000aSetDataBuffer(IHandler, SAMPLING_ACTIVE_CHANNEL, BufferI, BufferILength, 0, PS5000A_RATIO_MODE_NONE);
+	PICO_STATUS status = PICO_OK;
+	if (!SCOPE_CURRENT_ONLY)
+		status = ps2000aSetDataBuffer(VHandler, SAMPLING_ACTIVE_CHANNEL, voltage, CaptureSamples, 0, PS2000A_RATIO_MODE_NONE);
+	if (status == PICO_OK)
+		status = ps2000aSetDataBuffer(IHandler, SAMPLING_ACTIVE_CHANNEL, current, CaptureSamples, 0, PS2000A_RATIO_MODE_NONE);
 
-	return ret_val;
-}
-//----------------------------------------------
+	if (status == PICO_OK && !SCOPE_CURRENT_ONLY)
+		status = SAMPLER_ReadChannel(VHandler);
+	if (status == PICO_OK)
+		status = SAMPLER_ReadChannel(IHandler);
 
-PICO_STATUS SAMPLER_GetValues(unsigned int *noOfSamples)
-{
-	if (DIAG_EMULATE_SCOPES)
-	{
-		*noOfSamples = 0;
-		return PICO_OK;
-	}
+	// Stop both devices even if one read failed. Preserve the first error.
+	const PICO_STATUS stopStatus = SAMPLER_Stop();
+	if (status != PICO_OK)
+		return status;
+	if (stopStatus != PICO_OK)
+		return stopStatus;
 
-	PICO_STATUS ret_val = PICO_OK;
-	if (SCOPE_CURRENT_ONLY || (ret_val = ps5000aGetValues(VHandler, 0, noOfSamples, 0, PS5000A_RATIO_MODE_NONE, 0, NULL)) == PICO_OK)
-		ret_val = ps5000aGetValues(IHandler, 0, noOfSamples, 0, PS5000A_RATIO_MODE_NONE, 0, NULL);
-
-	return ret_val;
+	*samples = CaptureSamples;
+	return PICO_OK;
 }
 //----------------------------------------------
 
 PICO_STATUS SAMPLER_Stop()
 {
+	// Ignore callbacks generated by an explicit stop, including synchronous cancellation.
+	{
+		std::lock_guard<std::mutex> guard(CaptureLock);
+		++CaptureId;
+		SamplingVDone = SamplingIDone = false;
+		CaptureStatus = PICO_OK;
+	}
+
 	if (DIAG_EMULATE_SCOPES)
 		return PICO_OK;
 
-	PICO_STATUS ret_val = PICO_OK;
-	if (SCOPE_CURRENT_ONLY || (ret_val = ps5000aStop(VHandler)) == PICO_OK)
-		ret_val = ps5000aStop(IHandler);
-
-	return ret_val;
+	PICO_STATUS vStatus = SCOPE_CURRENT_ONLY ? PICO_OK : ps2000aStop(VHandler);
+	PICO_STATUS iStatus = ps2000aStop(IHandler);
+	return vStatus != PICO_OK ? vStatus : iStatus;
 }
 //----------------------------------------------
